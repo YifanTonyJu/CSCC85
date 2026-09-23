@@ -162,6 +162,168 @@
 
 #include "Lander_Control.h"
 
+/*
+   Coordinates:
+     Position_Y increases downward.
+     Velocity_Y is positive upward.
+     Angle increases clockwise from upright.
+*/
+struct ThrusterControlState {
+    double x;
+    double y;
+    double vx;
+    double vy;
+    double angle;
+};
+
+static ThrusterControlState control_state;
+
+static double desired_ax = 0.0;
+static double desired_ay = 0.0;
+static bool control_ready = false;
+
+/* Limit a value to the specified interval. */
+static double clamp_value(double value, double low, double high)
+{
+    return fmax(low, fmin(value, high));
+}
+
+/* Convert an angle to [-180, 180). */
+static double wrap_angle(double angle)
+{
+    angle = fmod(angle + 180.0, 360.0);
+
+    if (angle < 0.0)
+        angle += 360.0;
+
+    return angle - 180.0;
+}
+
+/*
+ * Read each sensor directly once per control update.
+ * These readings are not filtered.
+ */
+static void read_control_state(void)
+{
+    control_state.x = Position_X();
+    control_state.y = Position_Y();
+    control_state.vx = Velocity_X();
+    control_state.vy = Velocity_Y();
+    control_state.angle = Angle();
+}
+
+/* Clear all previous thrust commands. */
+static void stop_thrusters(void)
+{
+    Main_Thruster(0.0);
+    Left_Thruster(0.0);
+    Right_Thruster(0.0);
+}
+
+/*
+ * Produce the requested net acceleration using a working engine.
+ *
+ * At an upright body orientation:
+ *   Main engine:  thrust upward.
+ *   Left engine:  thrust rightward.
+ *   Right engine: thrust leftward.
+ *
+ * Rotation allows any one working engine to provide lift and
+ * horizontal acceleration.
+ */
+static void command_acceleration(double ax, double ay)
+{
+    stop_thrusters();
+
+    int engine;
+    double engine_offset;
+    double maximum_acceleration;
+
+    if (MT_OK) {
+        engine = 0;
+        engine_offset = 0.0;
+        maximum_acceleration = MT_ACCEL;
+    }
+    else if (LT_OK) {
+        engine = 1;
+        engine_offset = 90.0;
+        maximum_acceleration = LT_ACCEL;
+    }
+    else if (RT_OK) {
+        engine = 2;
+        engine_offset = -90.0;
+        maximum_acceleration = RT_ACCEL;
+    }
+    else {
+        /*
+         * No working engine remains.
+         * Rotation still works, but powered braking is impossible.
+         */
+        Rotate(wrap_angle(-control_state.angle));
+        return;
+    }
+
+    /*
+     * Convert net acceleration into engine acceleration
+     * by compensating for gravity.
+     */
+    double thrust_x = ax;
+    double thrust_y = ay + G_ACCEL;
+
+    double magnitude =
+        sqrt(thrust_x * thrust_x + thrust_y * thrust_y);
+
+    if (magnitude < 0.001) {
+        Rotate(wrap_angle(-control_state.angle));
+        return;
+    }
+
+    /*
+     * atan2(x, y) measures clockwise from the upward direction.
+     * Subtract the engine's body-relative thrust direction.
+     */
+    double thrust_angle =
+        atan2(thrust_x, thrust_y) * 180.0 / PI;
+
+    double target_angle =
+        wrap_angle(thrust_angle - engine_offset);
+
+    double rotation_error =
+        wrap_angle(target_angle - control_state.angle);
+
+    Rotate(rotation_error);
+
+    /*
+     * Rotation is not instantaneous.
+     * Do not fire while the engine points far from the target.
+     */
+    if (fabs(rotation_error) > 60.0)
+        return;
+
+    double power =
+        magnitude * cos(rotation_error * PI / 180.0)
+        / maximum_acceleration;
+
+    power = clamp_value(power, 0.0, 1.0);
+
+    if (engine == 0)
+        Main_Thruster(power);
+    else if (engine == 1)
+        Left_Thruster(power);
+    else
+        Right_Thruster(power);
+}
+
+/*
+ * Final unpowered descent when the main engine is unavailable.
+ * Sideways powered flight must end before upright touchdown.
+ */
+static void coast_upright(void)
+{
+    stop_thrusters();
+    Rotate(wrap_angle(-control_state.angle));
+}
+
 void Lander_Control(void)
 {
  /*
@@ -214,76 +376,89 @@ void Lander_Control(void)
         I'll give you zero.
 **************************************************/
 
- double VXlim;
- double VYlim;
+ read_control_state();
+    control_ready = true;
 
- // Set velocity limits depending on distance to platform.
- // If the module is far from the platform allow it to
- // move faster, decrease speed limits as the module
- // approaches landing. You may need to be more conservative
- // with velocity limits when things fail.
- if (fabs(Position_X()-PLAT_X)>200) VXlim=25;
- else if (fabs(Position_X()-PLAT_X)>100) VXlim=15;
- else VXlim=5;
+    double horizontal_error = PLAT_X - control_state.x;
+    double horizontal_distance = fabs(horizontal_error);
+    double height = PLAT_Y - control_state.y;
 
- if (PLAT_Y-Position_Y()>200) VYlim=-20;
- else if (PLAT_Y-Position_Y()>100) VYlim=-10;  // These are negative because they
- else VYlim=-4;				       // limit descent velocity
+    /*
+     * Approach the platform horizontally.
+     * Reduce target speed as the position error decreases.
+     */
+    double target_vx =
+        clamp_value(0.06 * horizontal_error, -12.0, 12.0);
 
- // Ensure we will be OVER the platform when we land
- if (fabs(PLAT_X-Position_X())/fabs(Velocity_X())>1.25*fabs(PLAT_Y-Position_Y())/fabs(Velocity_Y())) VYlim=0;
+    desired_ax =
+        clamp_value(0.9 * (target_vx - control_state.vx),
+                    -7.0, 7.0);
 
- // IMPORTANT NOTE: The code below assumes all components working
- // properly. IT MAY OR MAY NOT BE USEFUL TO YOU when components
- // fail. More likely, you will need a set of case-based code
- // chunks, each of which works under particular failure conditions.
+    /*
+     * Stay above the platform during the horizontal approach.
+     * Lower the height target as horizontal alignment improves.
+     */
+    double target_height =
+        140.0 * clamp_value((horizontal_distance - 8.0) / 70.0,
+                            0.0, 1.0);
 
- // Check for rotation away from zero degrees - Rotate first,
- // use thrusters only when not rotating to avoid adding
- // velocity components along the rotation directions
- // Note that only the latest Rotate() command has any
- // effect, i.e. the rotation angle does not accumulate
- // for successive calls.
+    double target_vy =
+        clamp_value(0.045 * (target_height - height), -6.0, 6.0);
 
- if (Angle()>1&&Angle()<359)
- {
-  if (Angle()>=180) Rotate(360-Angle());
-  else Rotate(-Angle());
-  return;
- }
+    /*
+     * Near platform height, stop descending if still too far
+     * sideways or moving horizontally too quickly.
+     */
+    if (height < 60.0 &&
+        (horizontal_distance > 12.0 ||
+         fabs(control_state.vx) > 2.0)) {
+        target_vy = fmax(target_vy, 2.0);
+    }
 
- // Module is oriented properly, check for horizontal position
- // and set thrusters appropriately.
- if (Position_X()>PLAT_X)
- {
-  // Lander is to the LEFT of the landing platform, use Right thrusters to move
-  // lander to the left.
-  Left_Thruster(0);	// Make sure we're not fighting ourselves here!
-  if (Velocity_X()>(-VXlim)) Right_Thruster((VXlim+fmin(0,Velocity_X()))/VXlim);
-  else
-  {
-   // Exceeded velocity limit, brake
-   Right_Thruster(0);
-   Left_Thruster(fabs(VXlim-Velocity_X()));
-  }
- }
- else
- {
-  // Lander is to the RIGHT of the landing platform, opposite from above
-  Right_Thruster(0);
-  if (Velocity_X()<VXlim) Left_Thruster((VXlim-fmax(0,Velocity_X()))/VXlim);
-  else
-  {
-   Left_Thruster(0);
-   Right_Thruster(fabs(VXlim-Velocity_X()));
-  }
- }
+    /*
+     * Slow final descent after horizontal alignment.
+     * Use a slower descent with a side engine because the
+     * craft must rotate upright before touchdown.
+     */
+    if (horizontal_distance < 12.0 &&
+        fabs(control_state.vx) < 2.0) {
 
- // Vertical adjustments. Basically, keep the module below the limit for
- // vertical velocity and allow for continuous descent. We trust
- // Safety_Override() to save us from crashing with the ground.
- if (Velocity_Y()<VYlim) Main_Thruster(1.0);
- else Main_Thruster(0);
+        if (MT_OK && height < 45.0)
+            target_vy = -2.0;
+        else if (!MT_OK && height < 55.0)
+            target_vy = -1.0;
+    }
+
+    desired_ay =
+        clamp_value(1.8 * (target_vy - control_state.vy),
+                    -5.0, 10.0);
+
+    /*
+     * With no main engine, cut thrust near the platform
+     * and rotate upright for the final descent.
+     *
+     * This height threshold must be tested in the simulator.
+     */
+    if (!MT_OK &&
+        horizontal_distance < 15.0 &&
+        height < 22.0) {
+
+        coast_upright();
+        return;
+    }
+
+    /*
+     * When the main engine works, limit final tilt by reducing
+     * the horizontal acceleration near touchdown.
+     */
+    if (MT_OK &&
+        horizontal_distance < 12.0 &&
+        height < 35.0) {
+
+        desired_ax = clamp_value(desired_ax, -1.0, 1.0);
+    }
+
+    command_acceleration(desired_ax, desired_ay);
 }
 
 void Safety_Override(void)
@@ -316,93 +491,115 @@ void Safety_Override(void)
   carry out speed corrections using the thrusters
 **************************************************/
 
- double DistLimit;
- double Vmag;
- double dmin;
+if (!control_ready)
+        return;
 
- // Establish distance threshold based on lander
- // speed (we need more time to rectify direction
- // at high speed)
- Vmag=Velocity_X()*Velocity_X();
- Vmag+=Velocity_Y()*Velocity_Y();
+    double horizontal_distance =
+        fabs(PLAT_X - control_state.x);
 
- DistLimit=fmax(75,Vmag);
+    double height = PLAT_Y - control_state.y;
 
- // If we're close to the landing platform, disable
- // safety override (close to the landing platform
- // the Control_Policy() should be trusted to
- // safely land the craft)
- if (fabs(PLAT_X-Position_X())<150&&fabs(PLAT_Y-Position_Y())<150) return;
+    /*
+     * Trust landing guidance near the platform.
+     * Otherwise sonar would treat the landing surface
+     * as an obstacle and prevent touchdown.
+     */
+    if (horizontal_distance < 18.0 && height < 60.0)
+        return;
 
- // Determine the closest surfaces in the direction
- // of motion. This is done by checking the sonar
- // array in the quadrant corresponding to the
- // ship's motion direction to find the entry
- // with the smallest registered distance
+    double ax = desired_ax;
+    double ay = desired_ay;
+    bool override_needed = false;
 
- // Horizontal direction.
- dmin=1000000;
- if (Velocity_X()>0)
- {
-  for (int i=5;i<14;i++)
-   if (SONAR_DIST[i]>-1&&SONAR_DIST[i]<dmin) dmin=SONAR_DIST[i];
- }
- else
- {
-  for (int i=22;i<32;i++)
-   if (SONAR_DIST[i]>-1&&SONAR_DIST[i]<dmin) dmin=SONAR_DIST[i];
- }
- // Determine whether we're too close for comfort. There is a reason
- // to have this distance limit modulated by horizontal speed...
- // what is it?
- if (dmin<DistLimit*fmax(.25,fmin(fabs(Velocity_X())/5.0,1)))
- { // Too close to a surface in the horizontal direction
-  if (Angle()>1&&Angle()<359)
-  {
-   if (Angle()>=180) Rotate(360-Angle());
-   else Rotate(-Angle());
-   return;
-  }
+    /*
+     * Horizontal obstacle detection.
+     * Sonar directions are world-relative, as documented
+     * in the starter code.
+     */
+    if (fabs(control_state.vx) > 0.5) {
+        double nearest = 1.0e30;
 
-  if (Velocity_X()>0){
-   Right_Thruster(1.0);
-   Left_Thruster(0.0);
-  }
-  else
-  {
-   Left_Thruster(1.0);
-   Right_Thruster(0.0);
-  }
- }
+        int first = control_state.vx > 0.0 ? 5 : 23;
+        int last  = control_state.vx > 0.0 ? 13 : 31;
 
- // Vertical direction
- dmin=1000000;
- if (Velocity_Y()>5)      // Mind this! there is a reason for it...
- {
-  for (int i=0; i<5; i++)
-   if (SONAR_DIST[i]>-1&&SONAR_DIST[i]<dmin) dmin=SONAR_DIST[i];
-  for (int i=32; i<36; i++)
-   if (SONAR_DIST[i]>-1&&SONAR_DIST[i]<dmin) dmin=SONAR_DIST[i];
- }
- else
- {
-  for (int i=14; i<22; i++)
-   if (SONAR_DIST[i]>-1&&SONAR_DIST[i]<dmin) dmin=SONAR_DIST[i];
- }
- if (dmin<DistLimit)   // Too close to a surface in the horizontal direction
- {
-  if (Angle()>1||Angle()>359)
-  {
-   if (Angle()>=180) Rotate(360-Angle());
-   else Rotate(-Angle());
-   return;
-  }
-  if (Velocity_Y()>2.0){
-   Main_Thruster(0.0);
-  }
-  else
-  {
-   Main_Thruster(1.0);
-  }
- }
+        for (int i = first; i <= last; ++i) {
+            if (SONAR_DIST[i] >= 0.0)
+                nearest = fmin(nearest, SONAR_DIST[i]);
+        }
+
+        /*
+         * Clearance includes a braking-distance estimate
+         * and additional allowance for rotation.
+         */
+        double margin =
+            45.0
+            + S_SCALE * control_state.vx * control_state.vx / 10.0
+            + S_SCALE * fabs(control_state.vx) * 0.3;
+
+        if (nearest < margin) {
+            ax = control_state.vx > 0.0 ? -7.0 : 7.0;
+            ay = fmax(ay, 6.0);
+            override_needed = true;
+        }
+    }
+
+    /*
+     * Ground avoidance.
+     */
+    double nearest_ground = 1.0e30;
+
+    for (int i = 14; i <= 22; ++i) {
+        if (SONAR_DIST[i] >= 0.0)
+            nearest_ground = fmin(nearest_ground, SONAR_DIST[i]);
+    }
+
+    double downward_speed = fmax(0.0, -control_state.vy);
+
+    double ground_margin =
+        45.0
+        + S_SCALE * downward_speed * downward_speed / 16.0
+        + S_SCALE * downward_speed * 0.3;
+
+    if (nearest_ground < ground_margin &&
+        control_state.vy < 2.0) {
+
+        ay = 10.0;
+        override_needed = true;
+    }
+
+    /*
+     * Overhead obstacle avoidance while rising.
+     * Removing thrust allows gravity to slow the ascent.
+     */
+    if (control_state.vy > 2.0) {
+        double nearest_roof = 1.0e30;
+
+        for (int i = 0; i <= 4; ++i) {
+            if (SONAR_DIST[i] >= 0.0)
+                nearest_roof = fmin(nearest_roof, SONAR_DIST[i]);
+        }
+
+        for (int i = 32; i < 36; ++i) {
+            if (SONAR_DIST[i] >= 0.0)
+                nearest_roof = fmin(nearest_roof, SONAR_DIST[i]);
+        }
+
+        double roof_margin =
+            35.0
+            + S_SCALE * control_state.vy * control_state.vy
+              / (2.0 * G_ACCEL);
+
+        if (nearest_roof < roof_margin) {
+            ax = 0.0;
+            ay = -G_ACCEL;
+            override_needed = true;
+        }
+    }
+
+    /*
+     * Safety corrections use the same working-engine selection
+     * as normal flight, so they never rely on a failed engine.
+     */
+    if (override_needed)
+        command_acceleration(ax, ay);
 }
