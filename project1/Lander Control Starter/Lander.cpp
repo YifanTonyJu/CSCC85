@@ -197,7 +197,7 @@ static double wrap_angle(double angle)
         angle += 360.0;
 
 	if (angle >= 180.0)
-		angle -= 180.0;
+		angle -= 360.0;
 
     return angle;
 }
