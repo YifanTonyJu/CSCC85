@@ -191,12 +191,15 @@ static double clamp_value(double value, double low, double high)
 /* Convert an angle to [-180, 180). */
 static double wrap_angle(double angle)
 {
-    angle = fmod(angle + 180.0, 360.0);
+    angle = fmod(angle, 360.0);
 
     if (angle < 0.0)
         angle += 360.0;
 
-    return angle - 180.0;
+	if (angle >= 180.0)
+		angle -= 180.0;
+
+    return angle;
 }
 
 /*
