@@ -412,6 +412,97 @@ static bool sensor_accept(
 }
 
 /*
+ * Estimate current velocity from a rolling position history.
+ * Remove modeled acceleration before fitting position against time.
+ */
+static SensorValue sensor_position_velocity(
+    AxisEstimate &a, SensorValue p, double acceleration) {
+
+  const int N = 61;
+
+  struct History {
+    double t[N], z[N];
+    double time, model_v, model_p;
+    int next, count;
+  };
+
+  static History history[2] = {};
+  History &h = history[&a == &sensor_axis[0] ? 0 : 1];
+
+  SensorValue out = {0.0, 1000.0, false};
+
+  if (!a.p_ok || sensor_position_step <= 0.0) {
+    h.next = h.count = 0;
+    h.time = h.model_v = h.model_p = 0.0;
+    return out;
+  }
+
+  double dv = acceleration * sensor_dt;
+
+  h.model_p +=
+      sensor_position_step * (h.model_v + 0.5 * dv);
+
+  h.model_v += dv;
+  h.time += sensor_position_step;
+
+  h.t[h.next] = h.time;
+  h.z[h.next] = p.value - h.model_p;
+
+  h.next = (h.next + 1) % N;
+
+  if (h.count < N)
+    ++h.count;
+
+  if (h.count < 31)
+    return out;
+
+  double mt = 0.0;
+  double mz = 0.0;
+
+  for (int i = 0; i < h.count; ++i) {
+    mt += h.t[i];
+    mz += h.z[i];
+  }
+
+  mt /= h.count;
+  mz /= h.count;
+
+  double tt = 0.0;
+  double tz = 0.0;
+
+  for (int i = 0; i < h.count; ++i) {
+    double dt = h.t[i] - mt;
+    tt += dt * dt;
+    tz += dt * (h.z[i] - mz);
+  }
+
+  if (tt < 1.0e-9)
+    return out;
+
+  double slope = tz / tt;
+  double residual = 0.0;
+
+  for (int i = 0; i < h.count; ++i) {
+    double e =
+        h.z[i] - mz - slope * (h.t[i] - mt);
+
+    residual += e * e;
+  }
+
+  double variance = residual / (h.count - 2);
+
+  out.value = slope + h.model_v;
+  out.error = fmax(0.25, sqrt(variance / tt));
+
+  out.good =
+      sensor_finite(out.value) &&
+      fabs(out.value) < 200.0 &&
+      sqrt(variance) < fmax(4.0, 4.0 * p.error);
+
+  return out;
+}
+
+/*
  * Internally, both axes use screen-position coordinates.
  * Therefore the y-axis velocity is -Velocity_Y().
  */
@@ -426,7 +517,15 @@ static void sensor_update_axis(
 
   if (a.v_hold > 0)
     --a.v_hold;
-
+  
+  /*
+  * Reject persistently noisy velocity measurements.
+  * A single quiet batch must not immediately restore trust.
+  * During the hold, use prediction and position-based correction.
+  */
+  if (!v.good)
+    a.v_hold = 100;
+  
   if (!a.p_known && p.good) {
     a.p = p.value;
     a.p_known = true;
@@ -474,6 +573,21 @@ static void sensor_update_axis(
   if (a.p_ok) {
     a.p += 0.65 * (p.value - a.p);
     a.p_uncertainty = fmax(2.0, 2.0 * p.error);
+  }
+
+  /*
+   * Update fallback velocity every frame using position history.
+   * Leave accepted velocity measurements on the original path.
+   */
+  SensorValue position_v =
+      sensor_position_velocity(a, p, acceleration);
+
+  if (!a.v_ok && position_v.good) {
+    a.v =
+        predicted_v + 0.15 * (position_v.value - predicted_v);
+
+    a.v_known = true;
+    a.v_uncertainty = fmax(0.5, position_v.error);
   }
 
   /*
@@ -546,7 +660,7 @@ static void sensor_update_axis(
           a.v_ok = false;
         }
 
-        if (!a.v_ok) {
+        if (!a.v_ok && !position_v.good) {
           a.v += 0.8 *
                  clamp_value(endpoint_v - a.v, -20.0, 20.0);
 
@@ -774,10 +888,10 @@ static void read_control_state_robust(void) {
       sensor_sample(Position_Y, -128.0, 1152.0, 80.0, false);
 
   SensorValue vx =
-      sensor_sample(Velocity_X, -200.0, 200.0, 15.0, false);
+      sensor_sample(Velocity_X, -200.0, 200.0, 1.0, false);
 
   SensorValue vy =
-      sensor_sample(Velocity_Y, -200.0, 200.0, 15.0, false);
+      sensor_sample(Velocity_Y, -200.0, 200.0, 1.0, false);
 
   SensorValue heading =
       sensor_sample(Angle, -360.0, 720.0, 15.0, true);
@@ -907,6 +1021,27 @@ static void read_control_state_robust(void) {
   sensor_calibrate(px, py, vx, vy, heading_ok, ax, ay);
 
   /*
+   * Temporary diagnostics: print once every 100 control updates.
+   */
+  static unsigned debug_frame = 0;
+
+  if ((++debug_frame % 100) == 0) {
+    printf(
+        "SENSOR vx_mean=%.3f vx_err=%.3f batch_ok=%d "
+        "accepted=%d hold=%d vx_est=%.3f px_ok=%d "
+        "dt=%.6f pstep=%.6f\n",
+        vx.value,
+        vx.error,
+        (int)vx.good,
+        (int)sensor_axis[0].v_ok,
+        sensor_axis[0].v_hold,
+        sensor_axis[0].v,
+        (int)sensor_axis[0].p_ok,
+        sensor_dt,
+        sensor_position_step);
+  }
+
+  /*
    * If the angle measurement is rejected, measured acceleration
    * can help correct attitude while rotation is small.
    *
@@ -1008,7 +1143,7 @@ static void stop_thrusters(void) {
  * Rotation allows any one working engine to provide lift and
  * horizontal acceleration.
  */
-static void command_acceleration(double ax, double ay) {
+static void command_acceleration(double ax, double ay, bool emergency = false) {
   stop_thrusters();
 
   int engine;
@@ -1077,6 +1212,12 @@ static void command_acceleration(double ax, double ay) {
       magnitude * cos(rotation_error * PI / 180.0) / maximum_acceleration;
 
   power = clamp_value(power, 0.0, 1.0);
+
+  /* Full power for emergency braking once aligned. */
+  if (emergency && !MT_OK &&
+      fabs(rotation_error) <= 30.0) {
+    power = 1.0;
+  }
 
   if (engine == 0)
     tracked_main(power);
@@ -1386,5 +1527,5 @@ void Safety_Override(void) {
    * as normal flight, so they never rely on a failed engine.
    */
   if (override_needed)
-    command_acceleration(ax, ay);
+    command_acceleration(ax, ay, true);
 }

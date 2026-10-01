@@ -5,11 +5,11 @@ ______________________________________________________________________
 
 Team name:
 
-Name 1 (last, first):
-Student number 1:
+Name 1 (last, first): Yilin Gong
+Student number 1: 1010749086
 
-Name 2 (last, first):
-Student number 2:
+Name 2 (last, first): Yifan Ju
+Student number 2: 1009920828
 
 Name 3 (last, first):
 Student number 3:
@@ -23,19 +23,21 @@ you think the task could be completed
 
 a) The program can land the craft safely in mode '1'
   
-   - for the 'easy.ppm' map (yes/no)
-   - for the 'hard.ppm' map (yes/no)
+   - for the 'easy.ppm' map (yes/no) Yes.
+   - for the 'hard.ppm' map (yes/no) Yes.
 
    If it fails, describe the conditions in which it fails and how
    you think this could be resolved
 
 b) The program can land the craft safely in mode '2'
   
-   - for the 'easy.ppm' map (yes/no)
-   - for the 'hard.ppm' map (yes/no)
+   - for the 'easy.ppm' map (yes/no) Yes.
+   - for the 'hard.ppm' map (yes/no) No.
 
    If it fails, describe the conditions in which it fails and how
    you think this could be resolved
+
+   
 
 _______________________________________________________________________
 
