@@ -135,6 +135,7 @@ velocity_history = [];
 
 previous_estimate_xyz = [];
 previous_direction = [];
+previous_Rg = [];
 previous_hr = [];
 
 
@@ -239,16 +240,22 @@ while(idx<=secs)               %% Main simulation loop
 
         if norm(position_direction) > 0
             position_direction = position_direction / norm(position_direction);
+
             if isempty(previous_direction)
                 direction = position_direction;
+
+            elseif isempty(previous_Rg)
+                direction = position_direction;
+
             else
-                R = [cos(Rg) -sin(Rg);
-                    sin(Rg)  cos(Rg)];
+                R = [cos(previous_Rg) -sin(previous_Rg);
+                    sin(previous_Rg)  cos(previous_Rg)];
 
                 gyro_direction = R * previous_direction;
 
-                direction_belief_rate = 0.3;
+                direction_belief_rate = 0.5;
                 direction = (1 - direction_belief_rate) * position_direction + direction_belief_rate * gyro_direction;
+
                 direction = direction / norm(direction);
             end
 
@@ -265,6 +272,8 @@ while(idx<=secs)               %% Main simulation loop
         end
     end
 
+    previous_Rg = Rg;
+
     if isempty(previous_estimate_xyz)
         vel = 0;
 
@@ -274,7 +283,7 @@ while(idx<=secs)               %% Main simulation loop
 
         direction_velocity = abs(dot(velocity_position_change(1:2), di)) * 3.6;
 
-        velocity_belief_rate = 0.5;
+        velocity_belief_rate = 0.3;
         current_velocity = (1 - velocity_belief_rate) * position_velocity + velocity_belief_rate * direction_velocity;
 
         velocity_history(end+1) = current_velocity;
