@@ -213,11 +213,788 @@ static void read_control_state(void) {
   control_state.angle = Angle();
 }
 
+/*
+ * Robust sensor extension.
+ * Uses only public sensor functions, control functions,
+ * and the variables exposed by Lander_Control.h.
+ */
+struct SensorValue {
+  double value;
+  double error;
+  bool good;
+};
+
+static bool sensor_finite(double x) {
+  return x == x && fabs(x) < 1.0e12;
+}
+
+/*
+ * Read multiple samples and remove extreme values.
+ *
+ * Repeated sampling reduces noise only when the sensor
+ * generates a new noise sample on each call.
+ *
+ * For angles, first unwrap samples around a circular mean.
+ */
+static SensorValue sensor_sample(
+    double (*reader)(void),
+    double low,
+    double high,
+    double max_spread,
+    bool circular) {
+
+  const int N = 25;
+  double values[N];
+  int count = 0;
+  double sn = 0.0;
+  double cs = 0.0;
+
+  for (int i = 0; i < N; ++i) {
+    double x = reader();
+
+    if (!sensor_finite(x) || x < low || x > high)
+      continue;
+
+    values[count++] = x;
+
+    if (circular) {
+      sn += sin(x * PI / 180.0);
+      cs += cos(x * PI / 180.0);
+    }
+  }
+
+  SensorValue out = {0.0, 1000.0, false};
+
+  if (count < 20)
+    return out;
+
+  double reference = 0.0;
+
+  if (circular) {
+    double concentration =
+        sqrt(sn * sn + cs * cs) / count;
+
+    if (concentration < 0.85)
+      return out;
+
+    reference = atan2(sn, cs) * 180.0 / PI;
+
+    for (int i = 0; i < count; ++i)
+      values[i] = wrap_angle(values[i] - reference);
+  }
+
+  /* Insertion sort: the sample array is small. */
+  for (int i = 1; i < count; ++i) {
+    double x = values[i];
+    int j = i - 1;
+
+    while (j >= 0 && values[j] > x) {
+      values[j + 1] = values[j];
+      --j;
+    }
+
+    values[j + 1] = x;
+  }
+
+  const int trim = 4;
+  int used = count - 2 * trim;
+  double mean = 0.0;
+  double variance = 0.0;
+
+  for (int i = trim; i < count - trim; ++i)
+    mean += values[i];
+
+  mean /= used;
+
+  for (int i = trim; i < count - trim; ++i) {
+    double difference = values[i] - mean;
+    variance += difference * difference;
+  }
+
+  variance /= used;
+
+  out.error = fmax(0.25, sqrt(variance / used));
+  out.value = circular ? wrap_angle(reference + mean) : mean;
+  out.good = sqrt(variance) <= max_spread;
+
+  return out;
+}
+
+/*
+ * Record the commands actually sent to the simulator.
+ *
+ * These values describe the previous control interval when
+ * read_control_state_robust() runs at the next update.
+ *
+ * Safety_Override must also use these wrappers.
+ */
+static double sensor_main = 0.0;
+static double sensor_left = 0.0;
+static double sensor_right = 0.0;
+static double sensor_rotation_remaining = 0.0;
+
+static void tracked_main(double p) {
+  sensor_main = clamp_value(p, 0.0, 1.0);
+  Main_Thruster(p);
+}
+
+static void tracked_left(double p) {
+  sensor_left = clamp_value(p, 0.0, 1.0);
+  Left_Thruster(p);
+}
+
+static void tracked_right(double p) {
+  sensor_right = clamp_value(p, 0.0, 1.0);
+  Right_Thruster(p);
+}
+
+static void tracked_rotate(double a) {
+  sensor_rotation_remaining = a;
+  Rotate(a);
+}
+
+/*
+ * Initial integration estimates.
+ *
+ * These are controller-side estimates, not changes to the
+ * simulator constants. Accepted sensor histories refine them.
+ */
+static double sensor_dt = T_STEP;
+static double sensor_position_step = T_STEP * S_SCALE;
+static double sensor_turn_step = MAX_ROT_RATE * 180.0 / PI;
+
+static double sensor_heading = 0.0;
+static bool sensor_heading_known = false;
+static double sensor_heading_uncertainty = 5.0;
+
+struct AxisEstimate {
+  double p;
+  double v;
+
+  bool p_known;
+  bool v_known;
+  bool p_ok;
+  bool v_ok;
+
+  double p_uncertainty;
+  double v_uncertainty;
+
+  double anchor_p;
+  double anchor_error;
+  double span;
+  double displacement;
+  double anchor_prediction;
+  double delta_velocity;
+
+  int age;
+  int p_hold;
+  int v_hold;
+
+  bool history_good;
+  bool velocity_history_good;
+};
+
+static AxisEstimate sensor_axis[2] = {};
+
+static bool sensor_accept(
+    SensorValue s,
+    double prediction,
+    double uncertainty,
+    double floor_gate,
+    double maximum_gate) {
+
+  double gate = clamp_value(
+      4.0 * s.error + uncertainty,
+      floor_gate,
+      maximum_gate);
+
+  return s.good && fabs(s.value - prediction) <= gate;
+}
+
+/*
+ * Internally, both axes use screen-position coordinates.
+ * Therefore the y-axis velocity is -Velocity_Y().
+ */
+static void sensor_update_axis(
+    AxisEstimate &a,
+    SensorValue p,
+    SensorValue v,
+    double acceleration) {
+
+  if (a.p_hold > 0)
+    --a.p_hold;
+
+  if (a.v_hold > 0)
+    --a.v_hold;
+
+  if (!a.p_known && p.good) {
+    a.p = p.value;
+    a.p_known = true;
+  }
+
+  if (!a.v_known && v.good) {
+    a.v = v.value;
+    a.v_known = true;
+  }
+
+  double old_v = a.v;
+
+  double predicted_p =
+      a.p + sensor_position_step *
+                (old_v + 0.5 * acceleration * sensor_dt);
+
+  double predicted_v =
+      old_v + acceleration * sensor_dt;
+
+  a.p_uncertainty = fmin(
+      40.0,
+      a.p_uncertainty +
+          sensor_position_step * (a.v_uncertainty + 0.2));
+
+  a.v_uncertainty = fmin(
+      8.0,
+      a.v_uncertainty + 8.0 * sensor_dt);
+
+  a.p_ok =
+      a.p_hold == 0 &&
+      sensor_accept(p, predicted_p, a.p_uncertainty, 8.0, 60.0);
+
+  a.v_ok =
+      a.v_hold == 0 &&
+      sensor_accept(v, predicted_v, a.v_uncertainty, 3.0, 15.0);
+
+  a.p = predicted_p;
+  a.v = predicted_v;
+
+  if (a.v_ok) {
+    a.v += 0.65 * (v.value - a.v);
+    a.v_uncertainty = fmax(0.5, 2.0 * v.error);
+  }
+
+  if (a.p_ok) {
+    a.p += 0.65 * (p.value - a.p);
+    a.p_uncertainty = fmax(2.0, 2.0 * p.error);
+  }
+
+  /*
+   * Compare position changes with velocity over a window.
+   * A longer window avoids differentiating frame-to-frame noise.
+   */
+  if (a.age == 0) {
+    a.anchor_p = p.value;
+    a.anchor_error = p.error;
+    a.anchor_prediction = a.p;
+
+    a.span = 0.0;
+    a.displacement = 0.0;
+    a.delta_velocity = 0.0;
+
+    a.history_good = a.p_ok;
+    a.velocity_history_good = a.v_ok;
+  } else {
+    a.span += sensor_position_step;
+    a.delta_velocity += acceleration * sensor_dt;
+
+    a.displacement +=
+        sensor_position_step * 0.5 * (old_v + a.v);
+
+    a.history_good = a.history_good && a.p_ok;
+    a.velocity_history_good =
+        a.velocity_history_good && a.v_ok;
+  }
+
+  ++a.age;
+
+  if (a.age >= 81) {
+    if (a.history_good && a.span > 0.0) {
+      double delta = p.value - a.anchor_p;
+
+      double noise =
+          fmax(2.0, 3.0 * (p.error + a.anchor_error));
+
+      double difference_v = delta / a.span;
+      double velocity_error = noise / a.span;
+
+      /*
+       * Position barely changes, but consistently accepted
+       * velocity readings indicate substantial movement.
+       */
+      if (a.velocity_history_good &&
+          fabs(delta) < noise &&
+          fabs(a.displacement) > 3.0 * noise) {
+
+        a.p_hold = 80;
+        a.p_ok = false;
+        a.p = a.anchor_prediction + a.displacement;
+      } else {
+        /*
+         * Finite differences give average velocity.
+         * Approximate the current velocity using the change
+         * predicted by the acceleration model.
+         */
+        double endpoint_v =
+            difference_v + 0.5 * a.delta_velocity;
+
+        bool contradiction =
+            v.good &&
+            fabs(delta) > 3.0 * noise &&
+            fabs(endpoint_v - v.value) >
+                fmax(2.0, 2.0 * velocity_error);
+
+        if (contradiction) {
+          a.v_hold = 100;
+          a.v_ok = false;
+        }
+
+        if (!a.v_ok) {
+          a.v += 0.8 *
+                 clamp_value(endpoint_v - a.v, -20.0, 20.0);
+
+          a.v_known = true;
+          a.v_uncertainty = fmax(0.5, velocity_error);
+        }
+      }
+    }
+
+    a.age = 0;
+  }
+}
+
+/*
+ * Estimate effective integration scales from accepted readings.
+ * No simulator constants are modified.
+ */
+static void sensor_calibrate(
+    SensorValue px,
+    SensorValue py,
+    SensorValue vx,
+    SensorValue vy,
+    bool heading_ok,
+    double ax,
+    double ay) {
+
+  static int n = 0;
+
+  static double x0, y0, vx0, vy0;
+  static double sum_vx, sum_vy, sum_ax, sum_ay;
+
+  static bool positions_ok;
+  static bool velocities_ok;
+  static bool angles_ok;
+
+  bool pgood = sensor_axis[0].p_ok && sensor_axis[1].p_ok;
+  bool vgood = sensor_axis[0].v_ok && sensor_axis[1].v_ok;
+
+  if (n == 0) {
+    x0 = px.value;
+    y0 = py.value;
+    vx0 = vx.value;
+    vy0 = vy.value;
+
+    sum_vx = sum_vy = sum_ax = sum_ay = 0.0;
+
+    positions_ok = pgood;
+    velocities_ok = vgood;
+    angles_ok = heading_ok;
+  } else {
+    sum_vx += vx.value;
+    sum_vy += vy.value;
+    sum_ax += ax;
+    sum_ay += ay;
+
+    positions_ok = positions_ok && pgood;
+    velocities_ok = velocities_ok && vgood;
+    angles_ok = angles_ok && heading_ok;
+  }
+
+  ++n;
+
+  if (n < 65)
+    return;
+
+  if (positions_ok && velocities_ok) {
+    double dx = px.value - x0;
+    double dy = py.value - y0;
+    double den = sum_vx * sum_vx + sum_vy * sum_vy;
+
+    if (den > 1.0 && sqrt(dx * dx + dy * dy) > 12.0) {
+      double candidate =
+          (dx * sum_vx + dy * sum_vy) / den;
+
+      double ex = dx - candidate * sum_vx;
+      double ey = dy - candidate * sum_vy;
+
+      if (candidate > 0.0001 &&
+          candidate < 1.0 &&
+          sqrt(ex * ex + ey * ey) < 8.0) {
+
+        sensor_position_step =
+            0.8 * sensor_position_step + 0.2 * candidate;
+      }
+    }
+  }
+
+  if (velocities_ok && angles_ok) {
+    double dx = vx.value - vx0;
+    double dy = vy.value - vy0;
+    double den = sum_ax * sum_ax + sum_ay * sum_ay;
+
+    if (den > 100.0 && sqrt(dx * dx + dy * dy) > 2.0) {
+      double candidate =
+          (dx * sum_ax + dy * sum_ay) / den;
+
+      double ex = dx - candidate * sum_ax;
+      double ey = dy - candidate * sum_ay;
+
+      if (candidate > 0.0001 &&
+          candidate < 0.1 &&
+          sqrt(ex * ex + ey * ey) < 1.5) {
+
+        sensor_dt = 0.8 * sensor_dt + 0.2 * candidate;
+      }
+    }
+  }
+
+  n = 0;
+}
+
+/*
+ * Recent laser hits provide limited obstacle coverage.
+ * They do not provide a complete replacement for the sonar.
+ */
+struct LaserHit {
+  double x;
+  double y;
+  double age;
+  bool valid;
+};
+
+static LaserHit sensor_hits[24] = {};
+static int sensor_hit_next = 0;
+
+static double robust_sonar[36];
+static double sensor_last_sonar[36];
+static double sensor_raw_sonar[36];
+static bool sensor_sonar_started = false;
+
+static void sensor_update_ranges(void) {
+  /*
+   * Sonar is asynchronous.
+   * Unchanged readings are not automatically treated as failures.
+   */
+  for (int i = 0; i < 36; ++i) {
+    double d = SONAR_DIST[i];
+
+    bool valid =
+        sensor_finite(d) && d >= 0.0 && d < 2000.0;
+
+    if (!sensor_sonar_started) {
+      sensor_last_sonar[i] = valid ? d : -1.0;
+    } else if (d == sensor_raw_sonar[i]) {
+      /* No detectable new sample: keep the current estimate. */
+    } else if (!valid) {
+      sensor_last_sonar[i] = -1.0;
+    } else if (sensor_last_sonar[i] < 0.0 ||
+               d < sensor_last_sonar[i]) {
+      /* Respond immediately to a closer obstacle. */
+      sensor_last_sonar[i] = d;
+    } else {
+      /* Smooth increasing distances to reduce sudden release. */
+      sensor_last_sonar[i] +=
+          0.35 * (d - sensor_last_sonar[i]);
+    }
+
+    sensor_raw_sonar[i] = d;
+    robust_sonar[i] = sensor_last_sonar[i];
+  }
+
+  sensor_sonar_started = true;
+
+  SensorValue laser =
+      sensor_sample(RangeDist, 0.0, 2000.0, 80.0, false);
+
+  if (!sensor_heading_known)
+    return;
+
+  if (laser.good) {
+    /*
+     * Laser ray points along the main engine exhaust.
+     * At an upright attitude, this direction is downward.
+     */
+    double ray =
+        (control_state.angle + 180.0) * PI / 180.0;
+
+    LaserHit &h = sensor_hits[sensor_hit_next];
+
+    h.x = control_state.x + laser.value * sin(ray);
+    h.y = control_state.y - laser.value * cos(ray);
+    h.age = 0.0;
+    h.valid = true;
+
+    sensor_hit_next = (sensor_hit_next + 1) % 24;
+  }
+
+  for (int i = 0; i < 24; ++i) {
+    LaserHit &h = sensor_hits[i];
+
+    if (!h.valid)
+      continue;
+
+    h.age += sensor_dt;
+
+    if (h.age > 0.5) {
+      h.valid = false;
+      continue;
+    }
+
+    double dx = h.x - control_state.x;
+    double dy = control_state.y - h.y;
+
+    double distance = sqrt(dx * dx + dy * dy);
+    double bearing = atan2(dx, dy) * 180.0 / PI;
+
+    if (bearing < 0.0)
+      bearing += 360.0;
+
+    int bin =
+        ((int)floor((bearing + 5.0) / 10.0)) % 36;
+
+    if (robust_sonar[bin] < 0.0 ||
+        distance < robust_sonar[bin]) {
+      robust_sonar[bin] = distance;
+    }
+  }
+}
+
+static void read_control_state_robust(void) {
+  SensorValue px =
+      sensor_sample(Position_X, -128.0, 1152.0, 80.0, false);
+
+  SensorValue py =
+      sensor_sample(Position_Y, -128.0, 1152.0, 80.0, false);
+
+  SensorValue vx =
+      sensor_sample(Velocity_X, -200.0, 200.0, 15.0, false);
+
+  SensorValue vy =
+      sensor_sample(Velocity_Y, -200.0, 200.0, 15.0, false);
+
+  SensorValue heading =
+      sensor_sample(Angle, -360.0, 720.0, 15.0, true);
+
+  if (!sensor_heading_known && heading.good) {
+    sensor_heading = heading.value;
+    sensor_heading_known = true;
+  }
+
+  double old_heading = sensor_heading;
+
+  /*
+   * Predict using the outstanding rotation from the previous
+   * control update, not the command we will issue this update.
+   */
+  double turn = clamp_value(
+      sensor_rotation_remaining,
+      -sensor_turn_step,
+      sensor_turn_step);
+
+  sensor_rotation_remaining -= turn;
+
+  double predicted_heading =
+      wrap_angle(old_heading + turn);
+
+  sensor_heading_uncertainty =
+      fmin(45.0, sensor_heading_uncertainty + 0.2);
+
+  static int angle_hold = 0;
+
+  if (angle_hold > 0)
+    --angle_hold;
+
+  bool heading_ok =
+      angle_hold == 0 &&
+      heading.good &&
+      fabs(wrap_angle(heading.value - predicted_heading)) <
+          clamp_value(
+              4.0 * heading.error + sensor_heading_uncertainty,
+              8.0,
+              60.0);
+
+  if (heading_ok) {
+    double observed_turn =
+        wrap_angle(heading.value - old_heading);
+
+    if (fabs(turn) > 1.0 &&
+        fabs(observed_turn) > 0.5 &&
+        observed_turn * turn > 0.0 &&
+        fabs(sensor_rotation_remaining) > sensor_turn_step) {
+
+      sensor_turn_step =
+          0.98 * sensor_turn_step +
+          0.02 * clamp_value(fabs(observed_turn), 0.01, 30.0);
+    }
+
+    sensor_heading = wrap_angle(
+        predicted_heading +
+        0.8 * wrap_angle(heading.value - predicted_heading));
+
+    sensor_heading_uncertainty =
+        fmax(2.0, 2.0 * heading.error);
+  } else {
+    sensor_heading = predicted_heading;
+  }
+
+  /*
+   * Detect an apparently frozen angle sensor while sustained
+   * rotation commands predict a substantial angle change.
+   */
+  static int angle_count = 0;
+  static double angle_anchor;
+  static double model_anchor;
+  static double requested_turns;
+  static bool angle_history_good;
+
+  if (angle_count == 0) {
+    angle_anchor = heading.value;
+    model_anchor = sensor_heading;
+    requested_turns = 0.0;
+    angle_history_good = heading_ok;
+  } else {
+    requested_turns += turn;
+    angle_history_good = angle_history_good && heading_ok;
+  }
+
+  if (++angle_count >= 41) {
+    if (angle_history_good &&
+        fabs(requested_turns) > 20.0 &&
+        fabs(wrap_angle(heading.value - angle_anchor)) < 2.0) {
+
+      angle_hold = 100;
+      heading_ok = false;
+      sensor_heading = wrap_angle(model_anchor + requested_turns);
+    }
+
+    angle_count = 0;
+  }
+
+  /*
+   * Predict acceleration from actual commanded engine powers.
+   * ay is positive downward inside this estimator.
+   */
+  double mid =
+      (old_heading +
+       0.5 * wrap_angle(sensor_heading - old_heading)) *
+      PI / 180.0;
+
+  double main_force =
+      MT_OK ? sensor_main * MT_ACCEL : 0.0;
+
+  double side_force =
+      (LT_OK ? sensor_left * LT_ACCEL : 0.0) -
+      (RT_OK ? sensor_right * RT_ACCEL : 0.0);
+
+  double ax =
+      main_force * sin(mid) + side_force * cos(mid);
+
+  double ay =
+      G_ACCEL - main_force * cos(mid) + side_force * sin(mid);
+
+  vy.value = -vy.value;
+
+  sensor_update_axis(sensor_axis[0], px, vx, ax);
+  sensor_update_axis(sensor_axis[1], py, vy, ay);
+
+  sensor_calibrate(px, py, vx, vy, heading_ok, ax, ay);
+
+  /*
+   * If the angle measurement is rejected, measured acceleration
+   * can help correct attitude while rotation is small.
+   *
+   * Velocity direction itself is NOT the lander's attitude.
+   */
+  static int count = 0;
+  static double start_vx, start_vy;
+  static double duration, impulse_x, impulse_y, turns;
+  static bool velocities_good;
+
+  if (count == 0) {
+    start_vx = vx.value;
+    start_vy = vy.value;
+
+    duration = impulse_x = impulse_y = turns = 0.0;
+
+    velocities_good =
+        sensor_axis[0].v_ok && sensor_axis[1].v_ok;
+  } else {
+    duration += sensor_dt;
+    impulse_x += ax * sensor_dt;
+    impulse_y += (G_ACCEL - ay) * sensor_dt;
+    turns += fabs(turn);
+
+    velocities_good =
+        velocities_good &&
+        sensor_axis[0].v_ok &&
+        sensor_axis[1].v_ok;
+  }
+
+  ++count;
+
+  if (count >= 31) {
+    double mx = vx.value - start_vx;
+
+    double my =
+        -(vy.value - start_vy) + G_ACCEL * duration;
+
+    double predicted_size =
+        sqrt(impulse_x * impulse_x + impulse_y * impulse_y);
+
+    double measured_size =
+        sqrt(mx * mx + my * my);
+
+    if (velocities_good &&
+        turns < 8.0 &&
+        predicted_size > 2.0 &&
+        measured_size > 1.0 &&
+        measured_size < 2.0 * predicted_size &&
+        measured_size > 0.5 * predicted_size &&
+        !heading_ok) {
+
+      double correction = wrap_angle(
+          (atan2(mx, my) - atan2(impulse_x, impulse_y)) *
+          180.0 / PI);
+
+      sensor_heading = wrap_angle(
+          sensor_heading +
+          0.25 * clamp_value(correction, -45.0, 45.0));
+
+      sensor_heading_known = true;
+    }
+
+    count = 0;
+  }
+
+  control_state.x = sensor_axis[0].p;
+  control_state.y = sensor_axis[1].p;
+  control_state.vx = sensor_axis[0].v;
+  control_state.vy = -sensor_axis[1].v;
+  control_state.angle = sensor_heading;
+
+  sensor_update_ranges();
+}
+
+static bool sensor_navigation_ready(void) {
+  return sensor_axis[0].p_known &&
+         sensor_axis[1].p_known &&
+         sensor_axis[0].v_known &&
+         sensor_axis[1].v_known &&
+         sensor_heading_known;
+}
+
 /* Clear all previous thrust commands. */
 static void stop_thrusters(void) {
-  Main_Thruster(0.0);
-  Left_Thruster(0.0);
-  Right_Thruster(0.0);
+  tracked_main(0.0);
+  tracked_left(0.0);
+  tracked_right(0.0);
 }
 
 /*
@@ -255,7 +1032,7 @@ static void command_acceleration(double ax, double ay) {
      * No working engine remains.
      * Rotation still works, but powered braking is impossible.
      */
-    Rotate(wrap_angle(-control_state.angle));
+    tracked_rotate(wrap_angle(-control_state.angle));
     return;
   }
 
@@ -270,7 +1047,7 @@ static void command_acceleration(double ax, double ay) {
       sqrt(thrust_x * thrust_x + thrust_y * thrust_y);
 
   if (magnitude < 0.001) {
-    Rotate(wrap_angle(-control_state.angle));
+    tracked_rotate(wrap_angle(-control_state.angle));
     return;
   }
 
@@ -287,7 +1064,7 @@ static void command_acceleration(double ax, double ay) {
   double rotation_error =
       wrap_angle(target_angle - control_state.angle);
 
-  Rotate(rotation_error);
+  tracked_rotate(rotation_error);
 
   /*
    * Rotation is not instantaneous.
@@ -302,11 +1079,11 @@ static void command_acceleration(double ax, double ay) {
   power = clamp_value(power, 0.0, 1.0);
 
   if (engine == 0)
-    Main_Thruster(power);
+    tracked_main(power);
   else if (engine == 1)
-    Left_Thruster(power);
+    tracked_left(power);
   else
-    Right_Thruster(power);
+    tracked_right(power);
 }
 
 /*
@@ -315,7 +1092,7 @@ static void command_acceleration(double ax, double ay) {
  */
 static void coast_upright(void) {
   stop_thrusters();
-  Rotate(wrap_angle(-control_state.angle));
+  tracked_rotate(wrap_angle(-control_state.angle));
 }
 
 void Lander_Control(void) {
@@ -369,8 +1146,27 @@ void Lander_Control(void) {
           I'll give you zero.
   **************************************************/
 
-  read_control_state();
-  control_ready = true;
+  read_control_state_robust();
+  control_ready = sensor_navigation_ready();
+
+  /*
+   * Do not navigate toward the platform using uninitialized
+   * absolute position estimates.
+   *
+   * If attitude is available, attempt to reduce motion while
+   * waiting for enough sensor information.
+   */
+  if (!control_ready) {
+    if (sensor_heading_known) {
+      command_acceleration(
+          clamp_value(-control_state.vx, -7.0, 7.0),
+          clamp_value(-control_state.vy, -5.0, 10.0));
+    } else {
+      stop_thrusters();
+    }
+
+    return;
+  }
 
   double horizontal_error = PLAT_X - control_state.x;
   double horizontal_distance = fabs(horizontal_error);
@@ -519,8 +1315,8 @@ void Safety_Override(void) {
     int last = control_state.vx > 0.0 ? 13 : 31;
 
     for (int i = first; i <= last; ++i) {
-      if (SONAR_DIST[i] >= 0.0)
-        nearest = fmin(nearest, SONAR_DIST[i]);
+      if (robust_sonar[i] >= 0.0)
+        nearest = fmin(nearest, robust_sonar[i]);
     }
 
     /*
@@ -543,8 +1339,8 @@ void Safety_Override(void) {
   double nearest_ground = 1.0e30;
 
   for (int i = 14; i <= 22; ++i) {
-    if (SONAR_DIST[i] >= 0.0)
-      nearest_ground = fmin(nearest_ground, SONAR_DIST[i]);
+    if (robust_sonar[i] >= 0.0)
+      nearest_ground = fmin(nearest_ground, robust_sonar[i]);
   }
 
   double downward_speed = fmax(0.0, -control_state.vy);
@@ -566,13 +1362,13 @@ void Safety_Override(void) {
     double nearest_roof = 1.0e30;
 
     for (int i = 0; i <= 4; ++i) {
-      if (SONAR_DIST[i] >= 0.0)
-        nearest_roof = fmin(nearest_roof, SONAR_DIST[i]);
+      if (robust_sonar[i] >= 0.0)
+        nearest_roof = fmin(nearest_roof, robust_sonar[i]);
     }
 
     for (int i = 32; i < 36; ++i) {
-      if (SONAR_DIST[i] >= 0.0)
-        nearest_roof = fmin(nearest_roof, SONAR_DIST[i]);
+      if (robust_sonar[i] >= 0.0)
+        nearest_roof = fmin(nearest_roof, robust_sonar[i]);
     }
 
     double roof_margin =
