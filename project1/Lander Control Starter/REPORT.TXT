@@ -32,12 +32,23 @@ a) The program can land the craft safely in mode '1'
 b) The program can land the craft safely in mode '2'
   
    - for the 'easy.ppm' map (yes/no) Yes.
-   - for the 'hard.ppm' map (yes/no) No.
+   - for the 'hard.ppm' map (yes/no) Yes, but it may fail at only one circumstance.
 
    If it fails, describe the conditions in which it fails and how
    you think this could be resolved
 
-   
+   In mode 2 on the hard map, the program may fail when both the
+   sonar and the main thruster fail and the craft starts in a very
+   bad position. We use the laser to provide some obstacle information
+   when the sonar fails. However, when the main thruster fails, we use
+   the left thruster as the main available thruster. In this case,
+   the laser may point to the right instead of toward the obstacles
+   below or to the left of the craft. Therefore, the craft may not detect
+   these obstacles and may crash into them.
+
+   This could be improved by using a better strategy to rotate the craft
+   and scan the surrounding area with the laser when the sonar is unavailable,
+   instead of relying only on the current laser direction.
 
 _______________________________________________________________________
 
@@ -50,9 +61,58 @@ Questions:
    determine the state of the craft and ultimately control it 
    properly?
 
+   Noisy sensors made it harder to determine the true state of the craft.
+   The position, velocity, and angle readings could change because of
+   noise even when the actual state of the craft did not change that much.
+   If we directly used these noisy readings, the controller could make
+   incorrect decisions, such as rotating or firing a thruster when it was
+   not necessary.
+
+   To control the craft properly, we therefore needed to filter the sensor
+   readings and estimate a more reliable state of the craft before using
+   the values for flight control. This made the controller more stable and
+   reduced incorrect control actions caused by sensor noise.
+
 2) Describe the technique(s) you used to deal with sensor noise
 
+   We first take multiple samples from each sensor, remove invalid and extreme
+   values, and average the remaining values to reduce noise. We also check how
+   concentrated the samples are and estimate the uncertainty of the filtered
+   sensor value using the variance and standard deviation.
+
+   We then use the previous estimated state of the craft and the control
+   commands from the previous step to predict the current state. The filtered
+   sensor reading is compared with this prediction using an acceptance gate.
+   The size of the gate depends on both the estimated sensor error and the
+   uncertainty of the prediction. If the sensor reading is within the gate,
+   we accept it and use it to correct the predicted state. If it is outside
+   the gate, we reject it and continue using the predicted state.
+
+   We also use sensor history to detect readings that may be frozen or
+   inconsistent. For example, if the position stays almost unchanged while
+   the velocity shows that the craft is moving, the position sensor may be
+   considered unreliable and temporarily ignored.
+
 3) Describe your strategy for dealing with thruster failures
+
+   We first determine which thrusters are still working and select an available
+   thruster. The flight controller calculates the desired acceleration in the X
+   and Y directions. From this desired acceleration, we calculate the direction
+   that the selected thruster needs to point and rotate the craft so that its
+   thrust is aligned with the desired acceleration.
+
+   If the required rotation is large, we rotate the craft first and wait until
+   the next control step before firing the thruster. Once the craft is
+   sufficiently aligned, we calculate the required thruster power and fire the
+   selected thruster.
+
+   During the final landing stage, if the main thruster is working, we use it
+   to control a slow descent onto the platform. If the main thruster has failed
+   and only a side thruster is available, we first use the side thruster to
+   control the position and velocity of the craft. When the craft is close to
+   the platform and its velocity is low enough, we stop the side thruster, rotate
+   the craft back to an upright position, and allow it to coast down for the
+   final part of the landing.
 
 4) Describe your strategy for dealing with sensor malfunctions:
 
@@ -64,29 +124,122 @@ Questions:
    What if you have multiple failures? what could you do if, for
    example both position and velocity sensors became inoperative?
 
+   For the position sensors, we compare the sensor reading with the predicted
+   position. If the difference is too large, we reject the reading. We also
+   check the sensor history. If the position stays almost unchanged while
+   the velocity indicates that the craft is moving, we consider the position
+   sensor unreliable and temporarily stop using it. We can then continue
+   estimating the position using the previous state and velocity.
+
+   For the velocity sensors, we also compare the reading with the predicted
+   velocity. We use the position history to check whether the reported velocity
+   is consistent with the actual movement of the craft. If they are inconsistent
+   for a period of time, we temporarily stop using the velocity sensor and
+   predict the velocity using the previous velocity and estimated acceleration.
+
+   For the angle sensor, we use the previous heading and the rotation commands
+   we sent to predict the new heading. If we send rotation commands but the angle
+   reading stays almost unchanged, we consider the angle sensor to be frozen and
+   temporarily stop using it. If reliable velocity information is available, we
+   can also use the change in velocity to estimate the actual acceleration
+   direction and use the thruster angle offset to help correct the estimated heading.
+
+   For the sonar, we reject invalid readings. Since the sonar updates slowly,
+   an unchanged reading is not immediately treated as a failure. If a new
+   reading shows that an obstacle is closer, we accept it immediately. If it shows
+   that the obstacle is farther away, we update the distance more gradually to
+   reduce the effect of noise. We also use the laser as a partial backup for the
+   sonar. A laser hit is converted into the obstacle's world position. We can then
+   recalculate its distance and direction relative to the craft and map it to the
+   corresponding sonar direction. However, the laser only looks in one direction,
+   so it cannot completely replace the 360-degree sonar.
+
+   If multiple sensors fail, we continue from the last reliable state and use
+   the control commands we have sent to predict the motion of the craft. For example,
+   if both the position and velocity sensors fail, we can use the estimated acceleration
+   to predict the new velocity and then integrate the velocity to estimate the new
+   position.
+
 5) What was the hardest failure type to deal with (i.e. which is
    the component, either sensor or control that makes the lander
    harder to handle?)?
+
+   The main thruster failure was the hardest failure to deal with. When the
+   main thruster fails, we have to use a side thruster to control the craft.
+   Since a side thruster does not naturally provide thrust in the direction we
+   need, we have to rotate the entire craft to align the available thruster
+   with the desired acceleration.
+
+   This makes it much harder to control the position, velocity, and angle at the
+   same time. The final landing is especially difficult because the craft must
+   be close to upright when it reaches the platform. We therefore need to use the
+   side thruster to control the position and reduce the velocity first, then stop
+   the thruster, rotate the craft back to an upright position, and coast down for
+   the final part of the landing.
+
+   It becomes even more difficult if the sonar also fails, because the laser only
+   provides obstacle information in the direction it is pointing and cannot
+   completely replace the 360-degree sonar.
 
 6) Assume a human pilot was in charge of controlling the craft 
    (i.e. the pilot has control of thrusters and rotation).
    How would you change Safety_Override() so that it prevents
    the pilot from accidentally crashing the lander?
+
+   If a human pilot controlled the lander, I would change
+   Safety_Override() so that it normally lets the pilot control
+   the thrusters and rotation, but it steps in when the lander
+   is clearly in danger. For example, if the lander is moving too
+   fast toward the ground or an obstacle is too close, the system
+   could temporarily ignore the pilot’s command and use the
+   thrusters to slow down or move away from the obstacle. Once
+   the lander is safe again, control should be returned to the pilot.
+   This is similar to the current Safety_Override().
    
 7) Do you think it is reasonable to write such a control function?
    (i.e. a routine that takes control from a human for their
     own safety)
 
+   Yes, I think it is reasonable to write this kind of control function.
+   A human pilot can make mistakes, especially when they need to react
+   very quickly. A safety system can check sensor information continuously
+   and react faster in some dangerous situations.
+
 8) Should the pilot be aware that this software is present?
    (yes or no, and tell me why you think so!)
+
+   Yes, the pilot should know that this software is present. The pilot
+   needs to understand when the system may take control and what kind
+   of situations can activate it. Otherwise, the pilot may be confused
+   if the lander suddenly ignores their commands. Knowing how the safety
+   system works also allows the pilot to use the lander more safely and
+   understand its limits.
 
 9) Would you buy/drive a car that you know has control software
    that will take control from you if it estimates you are
    doing something dangerous?
 
+   Yes, I would drive a car with this type of control software, as long
+   as the system has been tested carefully and only takes control in
+   dangerous situations. Many drivers can react too slowly during an
+   emergency, so automatic braking or collision avoidance could help
+   prevent an accident. However, I would still want to know when the
+   system can take control and I would not want it to interfere with
+   normal driving too often.
+
 10) Can you as an embedded systems designer think of every 
     possible scenario that could go wrong so as to write 
     control software that ALWAYS works?
+
+    No, I do not think an embedded systems designer can think of every
+    possible situation that could go wrong. Real systems have many possible
+    failures, including sensor problems, hardware failures, unexpected
+    environments, and combinations of failures that are difficult to
+    predict. In this lander project, even the sensors and thrusters'
+    failing can create many different cases. Lander Because of this,
+    control software should be designed to handle as many problems as
+    possible, but we can never guarantee that it will work perfectly
+    in every possible situation.
 
     Think about that...
 ________________________________________________________________

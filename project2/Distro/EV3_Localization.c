@@ -87,6 +87,7 @@
 */
 
 #include "EV3_Localization.h"
+#include "week2_support.h"
 
 int map[400][4];            // This holds the representation of the map, up to 20x20
                             // intersections, raster ordered, 4 building colours per
@@ -111,14 +112,14 @@ int main(int argc, char *argv[])
   fprintf(stderr,"    dest_x, dest_y - target location for the bot within the map, -1 -1 calls calibration routine\n");
   exit(1);
  }
- strcpy(&mapname[0],argv[1]);
+ snprintf(mapname,sizeof mapname,"%s",argv[1]); // Bounded path copy
  dest_x=atoi(argv[2]);
  dest_y=atoi(argv[3]);
 
  if (dest_x==-1&&dest_y==-1)
  {
   calibrate_sensor();
-  exit(1);
+  return w2::calibrated ? 0 : 1;
  }
 
  /******************************************************************************************************************
@@ -127,6 +128,8 @@ int main(int argc, char *argv[])
   * ****************************************************************************************************************/
  
  
+ if (!w2::load()) { fprintf(stderr,"Run calibration first: ./EV3_Localization Map1.ppm -1 -1\n"); return 1; }
+
  // Your code for reading any calibration information should not go below this line //
  
  map_image=readPPMimage(&mapname[0],&rx,&ry);
@@ -161,7 +164,7 @@ int main(int argc, char *argv[])
   }
 
  // Open a socket to the EV3 for remote controlling the bot.
- if (BT_open(HEXKEY)!=0)
+ if (!w2::connect())
  {
   fprintf(stderr,"Unable to open comm socket to the EV3, make sure the EV3 kit is powered on, and that the\n");
   fprintf(stderr," hex key for the EV3 matches the one in EV3_Localization.h\n");
@@ -211,10 +214,33 @@ int main(int argc, char *argv[])
  //        robot to complete its task should be here.
 
 
+ // Default is the Week 2 demo, not final target navigation.
+ int robot_x=-1, robot_y=-1, heading=-1;
+ int success=0;
+ const char *mode=argc>4?argv[4]:"localize";
+ if (!strcmp(mode,"sensor")) {
+  for(int i=0;i<200 && !w2::interrupted;i++) {
+   int c=w2::colour(); if(c<0) break;
+   printf("colour=%d (%s)\n",c,w2::names[c]); usleep(100000);
+  }
+  success=!w2::interrupted;
+ } else if (!strcmp(mode,"drive")) {
+  success=find_street() && drive_along_street()==1;
+ } else if (!strcmp(mode,"scan") || !strcmp(mode,"left") || !strcmp(mode,"right")) {
+  // In these three modes, manually put axle midpoint at yellow centre, facing a street.
+  w2::centred=true;
+  if(!strcmp(mode,"scan")) {int a,b,c,d; success=scan_intersection(&a,&b,&c,&d);}
+  else success=turn_at_intersection(!strcmp(mode,"left")?1:0);
+ } else if (!strcmp(mode,"localize")) {
+  success=robot_localization(&robot_x,&robot_y,&heading);
+ } else fprintf(stderr,"Unknown mode: %s\n",mode);
+ w2::stop();
+ fprintf(stderr,"Week 2 run %s. Target navigation belongs to Week 3.\n",success?"completed":"stopped without success");
+
  // Cleanup and exit - DO NOT WRITE ANY CODE BELOW THIS LINE
- BT_close();
+ w2::close();
  free(map_image);
- exit(0);
+ return success?0:1;
 }
 
 int find_street(void)   
@@ -226,7 +252,15 @@ int find_street(void)
   * You can use the return value to indicate success or failure, or to inform the rest of your code of the state of your
   * bot after calling this function
   */   
-  return(0);
+  // Bounded acquisition. Stop on red or failed sensor reads.
+  w2::centred=false;
+  for(int n=0;n<80 && !w2::interrupted;n++) {
+   int c=w2::colour();
+   if(c<0 || c==5) {w2::stop(); return 0;}
+   if(c==1 || c==4 || w2::acquire()) return 1;
+   if(!w2::move(W2_STEP_MM)) return 0;
+  }
+  w2::stop(); return 0;
 }
 
 int drive_along_street(void)
@@ -242,7 +276,24 @@ int drive_along_street(void)
   * You can use the return value to indicate success or failure, or to inform the rest of your code of the state of your
   * bot after calling this function.
   */   
-  return(0);
+  // Conservative sampled-feedback follower, not timed open-loop driving.
+  // 1 = centred at next intersection, 2 = red boundary, 0 = failure.
+  bool departing=w2::centred;
+  w2::centred=false;
+  if(departing) {
+   // Front sensor must already be beyond the yellow patch when axle is centred.
+   // Reject unsuitable geometry instead of counting this intersection twice.
+   if(w2::colour()==4) {fprintf(stderr,"Sensor offset too short: still over yellow at axle centre.\n"); return 0;}
+  }
+  for(double mm=0;mm<W2_MAX_STREET_MM && !w2::interrupted;mm+=W2_STEP_MM) {
+   int c=w2::colour();
+   if(c<0) return 0;
+   if(c==5) {w2::stop(); return 2;}
+   if(c==4) return w2::centre_intersection()?1:0;
+   if(c!=1 && !w2::acquire()) {w2::stop(); return 0;}
+   if(!w2::move(W2_STEP_MM)) return 0;
+  }
+  w2::stop(); return 0;
 }
 
 int scan_intersection(int *tl, int *tr, int *br, int *bl)
@@ -276,11 +327,27 @@ int scan_intersection(int *tl, int *tr, int *br, int *bl)
    ***********************************************************************************************************************/
 
  // Return invalid colour values, and a zero to indicate failure (you will replace this with your code)
- *(tl)=-1;
- *(tr)=-1;
- *(br)=-1;
- *(bl)=-1;
- return(0);
+ // Retained the starter comment above verbatim; implementation replaces its stub.
+ *tl=*tr=*br=*bl=-1;
+ if(!w2::centred) return 0;
+ int obs[4]; double yaw=0;
+ // Clockwise relative corner angles from current forward direction: FL, FR, RR, RL.
+ const double angles[4]={-45,45,135,225};
+ for(int k=0;k<4;k++) {
+  if(!w2::rotate(angles[k]-yaw)) return 0;
+  yaw=angles[k]; usleep(100000);
+  obs[k]=w2::colour(9);
+  if(obs[k]!=2 && obs[k]!=3 && obs[k]!=6) {
+   fprintf(stderr,"Corner %d invalid (%d): check scan radius/centring/colour calibration.\n",k,obs[k]);
+   w2::rotate(360-yaw); w2::stop(); return 0;
+  }
+  w2::tone(obs[k]);
+ }
+ // Return to original forward heading; reacquire the street using colour feedback.
+ if(!w2::rotate(360-yaw) || !w2::acquire(false)) return 0;
+ *tl=obs[0]; *tr=obs[1]; *br=obs[2]; *bl=obs[3];
+ printf("Scan robot-relative FL FR RR RL: %d %d %d %d\n",*tl,*tr,*br,*bl);
+ return 1;
  
 }
 
@@ -297,7 +364,10 @@ int turn_at_intersection(int turn_direction)
   * 
   * You can use the return value to indicate success or failure, or to inform your code of the state of the bot
   */
-  return(0);
+  // Encoder angle followed by a small colour-feedback street search.
+  if(!w2::centred || (turn_direction!=0 && turn_direction!=1)) return 0;
+  if(!w2::rotate(turn_direction==0?90:-90)) return 0;
+  return w2::acquire(false)?1:0;
 }
 
 int robot_localization(int *robot_x, int *robot_y, int *direction)
@@ -353,12 +423,37 @@ int robot_localization(int *robot_x, int *robot_y, int *direction)
    *   TO DO  -   Complete this function
    ***********************************************************************************************************************/
 
- // Return an invalid location/direction and notify that localization was unsuccessful (you will delete this and replace it
- // with your code).
- *(robot_x)=-1;
- *(robot_y)=-1;
- *(direction)=-1;
- return(0);
+ // Current observation multiplies prior; do not reset at each intersection.
+ // NXT samples vote after robust per-channel calibration. Uncertain scans stop the run.
+ // Motion mixes intended transition with residual probability; every update normalizes.
+ *robot_x=*robot_y=*direction=-1;
+ if(!find_street() || drive_along_street()!=1) return 0;
+ for(int n=0;n<W2_MAX_EXPLORE && !w2::interrupted;n++) {
+  int obs[4]; if(!scan_intersection(&obs[0],&obs[1],&obs[2],&obs[3])) return 0;
+  if(!w2::observe(obs)) return 0;
+  int x,y,d; double p=w2::best(x,y,d);
+  printf("Observation %d: best=(%d,%d), heading=%d, probability=%.6f\n",n+1,x,y,d,p);
+  if(n>=2 && p>=W2_CONFIDENCE) {
+   *robot_x=x; *robot_y=y; *direction=d; w2::tone(7); return 1;
+  }
+  // Seeded pseudo-random exploration includes both turns and straight segments.
+  int action=rand()%3;
+  if(action) {
+   int turn=action==1?0:1;
+   if(!turn_at_intersection(turn)) return 0;
+   w2::predict_turn(turn==0?1:-1);
+  }
+  int result=drive_along_street();
+  if(result==1) w2::predict_step();
+  else if(result==2) {
+   // No forward cell transition: travel out and back to the SAME intersection.
+   w2::boundary_evidence();
+   if(!w2::move(-15) || !w2::rotate(180) || !w2::acquire(false)) return 0;
+   w2::predict_turn(2);
+   if(drive_along_street()!=1) return 0;
+  } else return 0;
+ }
+ return 0;
 }
 
 int go_to_target(int robot_x, int robot_y, int direction, int target_x, int target_y)
@@ -383,6 +478,8 @@ int go_to_target(int robot_x, int robot_y, int direction, int target_x, int targ
   /************************************************************************************************************************
    *   TO DO  -   Complete this function
    ***********************************************************************************************************************/
+  // Week 3 target-navigation placeholder; never called by Week 2.
+  fprintf(stderr,"Target navigation is not part of this Week 2 implementation.\n");
   return(0);  
 }
 
@@ -407,7 +504,11 @@ void calibrate_sensor(void)
   /************************************************************************************************************************
    *   OIPTIONAL TO DO  -   Complete this function
    ***********************************************************************************************************************/
-  fprintf(stderr,"Calibration function called!\n");  
+  // Calibration runs before main's normal connection, so own its socket.
+  if(!w2::connect()) {fprintf(stderr,"Bluetooth connection failed.\n"); return;}
+  w2::calibrated=w2::calibration();
+  fprintf(stderr,"Calibration %s.\n",w2::calibrated?"saved":"failed");
+  w2::close();  
 }
 
 int parse_map(unsigned char *map_img, int rx, int ry)
@@ -479,15 +580,13 @@ int parse_map(unsigned char *map_img, int rx, int ry)
     
  */    
  
- int last3[3];
  int x,y;
  unsigned char R,G,B;
- int ix,iy;
- int bx,by,dx,dy,wx,wy;         // Intersection geometry parameters
+ int bx=0,by=0,dx=0,dy=0,wx=0,wy=0;         // Intersection geometry parameters
  int tgl;
  int idx;
  
- ix=iy=0;       // Index to identify the current intersection
+ /* Unused indices removed. */       // Index to identify the current intersection
  
  // Determine the spacing and size of intersections in the map
  tgl=0;
@@ -546,6 +645,7 @@ int parse_map(unsigned char *map_img, int rx, int ry)
   }
   if (tgl==4) break;
  }
+  if(tgl!=4 || dx<=0 || dy<=0 || wx<=0 || wy<=0) return 0;
   fprintf(stderr,"Intersection parameters: base_x=%d, base_y=%d, width=%d, height=%d, horiz_distance=%d, vertical_distance=%d\n",bx,by,wx,wy,dx,dy);
 
   sx=0;
@@ -567,6 +667,10 @@ int parse_map(unsigned char *map_img, int rx, int ry)
   }
   
   fprintf(stderr,"Map size: Number of horizontal intersections=%d, number of vertical intersections=%d\n",sx,sy);
+
+  // Reject oversized or edge-clipped maps before indexing.
+  if(sx<1 || sy<1 || sx*sy>400 || bx-wx/2<0 || by-wy/2<0 ||
+     bx+(sx-1)*dx+wx/2+wx>=rx || by+(sy-1)*dy+wy/2+wy>=ry) return 0;
 
   // Scan for building colours around each intersection
   idx=0;
@@ -620,6 +724,7 @@ int parse_map(unsigned char *map_img, int rx, int ry)
     
     fprintf(stderr,"Colours for this intersection: %d, %d, %d, %d\n",map[idx][0],map[idx][1],map[idx][2],map[idx][3]);
     
+    for(int corner=0;corner<4;corner++) if(map[idx][corner]==0) return 0;
     idx++;
    }
 
@@ -655,18 +760,15 @@ unsigned char *readPPMimage(const char *filename, int *rx, int *ry)
  FILE *f;
  unsigned char *im;
  char line[1024];
- int i;
- unsigned char *tmp;
- double *fRGB;
 
  im=NULL;
- f=fopen(filename,"rb+");
+ f=fopen(filename,"rb");
  if (f==NULL)
  {
   fprintf(stderr,"Unable to open file %s for reading, please check name and path\n",filename);
   return(NULL);
  }
- fgets(&line[0],1000,f);
+ if(!fgets(&line[0],1000,f)) {fclose(f); return NULL;}
  if (strcmp(&line[0],"P6\n")!=0)
  {
   fprintf(stderr,"Wrong file format, not a .ppm file or header end-of-line characters missing\n");
@@ -675,16 +777,16 @@ unsigned char *readPPMimage(const char *filename, int *rx, int *ry)
  }
  fprintf(stderr,"%s\n",line);
  // Skip over comments
- fgets(&line[0],511,f);
+ if(!fgets(&line[0],511,f)) {fclose(f); return NULL;}
  while (line[0]=='#')
  {
   fprintf(stderr,"%s",line);
-  fgets(&line[0],511,f);
+  if(!fgets(&line[0],511,f)) {fclose(f); return NULL;}
  }
- sscanf(&line[0],"%d %d\n",rx,ry);                  // Read image size
+ if(sscanf(&line[0],"%d %d\n",rx,ry)!=2 || *rx<1 || *ry<1 || *rx>10000 || *ry>10000) {fclose(f); return NULL;}                  // Read image size
  fprintf(stderr,"nx=%d, ny=%d\n\n",*rx,*ry);
 
- fgets(&line[0],9,f);  	                // Read the remaining header line
+ if(!fgets(&line[0],9,f) || atoi(line)!=255) {fclose(f); return NULL;}  	                // Read the remaining header line
  fprintf(stderr,"%s\n",line);
  im=(unsigned char *)calloc((*rx)*(*ry)*3,sizeof(unsigned char));
  if (im==NULL)
@@ -693,7 +795,7 @@ unsigned char *readPPMimage(const char *filename, int *rx, int *ry)
   fclose(f);
   return(NULL);
  }
- fread(im,(*rx)*(*ry)*3*sizeof(unsigned char),1,f);
+ if(fread(im,(size_t)(*rx)*(*ry)*3,1,f)!=1) {free(im); fclose(f); return NULL;}
  fclose(f);
 
  return(im);    
