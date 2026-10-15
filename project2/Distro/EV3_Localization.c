@@ -89,11 +89,16 @@
 #include "EV3_Localization.h"
 #include "week2_support.h"
 
+/* CHANGED: Week 2 helper calls now use ISO C11 functions (w2_*). */
+
 int map[400][4];            // This holds the representation of the map, up to 20x20
                             // intersections, raster ordered, 4 building colours per
                             // intersection.
 int sx, sy;                 // Size of the map (number of intersections along x and y)
 double beliefs[400][4];     // Beliefs for each location and motion direction
+
+/* CHANGED: drive mode stops at the SENSOR; drivecenter/localize centers AXLE. */
+static int drive_until_yellow(int centre_axle);
 
 int main(int argc, char *argv[])
 {
@@ -119,7 +124,7 @@ int main(int argc, char *argv[])
  if (dest_x==-1&&dest_y==-1)
  {
   calibrate_sensor();
-  return w2::calibrated ? 0 : 1;
+  return w2_calibrated ? 0 : 1;
  }
 
  /******************************************************************************************************************
@@ -128,7 +133,7 @@ int main(int argc, char *argv[])
   * ****************************************************************************************************************/
  
  
- if (!w2::load()) { fprintf(stderr,"Run calibration first: ./EV3_Localization Map1.ppm -1 -1\n"); return 1; }
+ if (!w2_load()) { fprintf(stderr,"Run calibration first: ./EV3_Localization Map1.ppm -1 -1\n"); return 1; }
 
  // Your code for reading any calibration information should not go below this line //
  
@@ -164,7 +169,7 @@ int main(int argc, char *argv[])
   }
 
  // Open a socket to the EV3 for remote controlling the bot.
- if (!w2::connect())
+ if (!w2_connect())
  {
   fprintf(stderr,"Unable to open comm socket to the EV3, make sure the EV3 kit is powered on, and that the\n");
   fprintf(stderr," hex key for the EV3 matches the one in EV3_Localization.h\n");
@@ -219,26 +224,37 @@ int main(int argc, char *argv[])
  int success=0;
  const char *mode=argc>4?argv[4]:"localize";
  if (!strcmp(mode,"sensor")) {
-  for(int i=0;i<200 && !w2::interrupted;i++) {
-   int c=w2::colour(); if(c<0) break;
-   printf("colour=%d (%s)\n",c,w2::names[c]); usleep(100000);
+  success=1;
+  for(int i=0;i<200 && !w2_interrupted;i++) {
+   double rgb[3],hsv[3];
+   if(!w2_raw(rgb)) {success=0; fprintf(stderr,"Sensor read failed.\n"); break;}
+   w2_hsv(rgb,hsv); int c=w2_classify(rgb);
+   printf("RGB=%.0f,%.0f,%.0f A=%d HSV=%.1f,%.3f,%.3f colour=%d (%s)\n",
+     rgb[0],rgb[1],rgb[2],w2_ambient,hsv[0],hsv[1],hsv[2],c,w2_names[c]);
+   w2_sleep(100000);
   }
-  success=!w2::interrupted;
+  success=success && !w2_interrupted;
  } else if (!strcmp(mode,"drive")) {
-  success=find_street() && drive_along_street()==1;
+  success=find_street() && drive_until_yellow(0)==1;
+ } else if (!strcmp(mode,"drivecenter")) {
+  success=find_street() && drive_until_yellow(1)==1;
+ } else if (!strcmp(mode,"turntest")) {
+  /* CHANGED: one clockwise 90-degree pivot to calibrate physical geometry. */
+  fprintf(stderr,"Turn test: requesting one clockwise 90-degree axle pivot.\n");
+  success=w2_rotate(90.0);
  } else if (!strcmp(mode,"scan") || !strcmp(mode,"left") || !strcmp(mode,"right")) {
   // In these three modes, manually put axle midpoint at yellow centre, facing a street.
-  w2::centred=true;
+  w2_centred=1;
   if(!strcmp(mode,"scan")) {int a,b,c,d; success=scan_intersection(&a,&b,&c,&d);}
   else success=turn_at_intersection(!strcmp(mode,"left")?1:0);
  } else if (!strcmp(mode,"localize")) {
   success=robot_localization(&robot_x,&robot_y,&heading);
  } else fprintf(stderr,"Unknown mode: %s\n",mode);
- w2::stop();
+ w2_stop();
  fprintf(stderr,"Week 2 run %s. Target navigation belongs to Week 3.\n",success?"completed":"stopped without success");
 
  // Cleanup and exit - DO NOT WRITE ANY CODE BELOW THIS LINE
- w2::close();
+ w2_close();
  free(map_image);
  return success?0:1;
 }
@@ -253,14 +269,14 @@ int find_street(void)
   * bot after calling this function
   */   
   // Bounded acquisition. Stop on red or failed sensor reads.
-  w2::centred=false;
-  for(int n=0;n<80 && !w2::interrupted;n++) {
-   int c=w2::colour();
-   if(c<0 || c==5) {w2::stop(); return 0;}
-   if(c==1 || c==4 || w2::acquire()) return 1;
-   if(!w2::move(W2_STEP_MM)) return 0;
+  w2_centred=0;
+  for(int n=0;n<80 && !w2_interrupted;n++) {
+   int c=w2_colour(5);
+   if(c<0 || c==5) {w2_stop(); return 0;}
+   if(c==1 || c==4 || w2_acquire(1)) return 1;
+   if(!w2_move(W2_STEP_MM)) return 0;
   }
-  w2::stop(); return 0;
+  w2_stop(); return 0;
 }
 
 int drive_along_street(void)
@@ -276,24 +292,50 @@ int drive_along_street(void)
   * You can use the return value to indicate success or failure, or to inform the rest of your code of the state of your
   * bot after calling this function.
   */   
-  // Conservative sampled-feedback follower, not timed open-loop driving.
-  // 1 = centred at next intersection, 2 = red boundary, 0 = failure.
-  bool departing=w2::centred;
-  w2::centred=false;
-  if(departing) {
-   // Front sensor must already be beyond the yellow patch when axle is centred.
-   // Reject unsuitable geometry instead of counting this intersection twice.
-   if(w2::colour()==4) {fprintf(stderr,"Sensor offset too short: still over yellow at axle centre.\n"); return 0;}
+  return drive_until_yellow(1);
+}
+
+/* CHANGED: bounded, smooth segments with colour polls DURING movement.
+ * For a standalone 'drive' test, stop at the first sensor-yellow reading.
+ * For localization, do an explicit wheel-axle centering step afterward.
+ */
+static int drive_until_yellow(int centre_axle)
+{
+  int departing = w2_centred;
+  double travel = 0.0;
+  int initial = w2_colour(5);
+  w2_centred = 0;
+  if (initial < 0 || initial == 5) { (void)w2_stop(); return 0; }
+  if (departing && initial != 1) {
+    fprintf(stderr, "Expected black beyond centered intersection, got %d.\n", initial);
+    (void)w2_stop(); return 0;
   }
-  for(double mm=0;mm<W2_MAX_STREET_MM && !w2::interrupted;mm+=W2_STEP_MM) {
-   int c=w2::colour();
-   if(c<0) return 0;
-   if(c==5) {w2::stop(); return 2;}
-   if(c==4) return w2::centre_intersection()?1:0;
-   if(c!=1 && !w2::acquire()) {w2::stop(); return 0;}
-   if(!w2::move(W2_STEP_MM)) return 0;
+  if (initial == 4) {
+    (void)w2_stop();
+    if (!centre_axle) {
+      fprintf(stderr, "Sensor already on yellow; stopped without centering.\n");
+      return 1;
+    }
+    return w2_centre_intersection() ? 1 : 0;
   }
-  w2::stop(); return 0;
+  if (initial != 1) {
+    fprintf(stderr, "Start drive on black street, current sensor colour=%d.\n", initial);
+    (void)w2_stop(); return 0;
+  }
+  while (travel < W2_MAX_STREET_MM && !w2_interrupted) {
+    double distance = fmin(W2_DRIVE_SEGMENT_MM, W2_MAX_STREET_MM-travel);
+    int result = w2_drive_segment(distance);
+    if (result == 1) {
+      if (!centre_axle) return 1;
+      return w2_centre_intersection() ? 1 : 0;
+    }
+    if (result == 2) return 2;
+    if (result != 3) return 0;
+    travel += distance;
+  }
+  (void)w2_stop();
+  fprintf(stderr, "No yellow detected within %.0f mm; stopped.\n", W2_MAX_STREET_MM);
+  return 0;
 }
 
 int scan_intersection(int *tl, int *tr, int *br, int *bl)
@@ -326,29 +368,64 @@ int scan_intersection(int *tl, int *tr, int *br, int *bl)
    *   TO DO  -   Complete this function
    ***********************************************************************************************************************/
 
- // Return invalid colour values, and a zero to indicate failure (you will replace this with your code)
- // Retained the starter comment above verbatim; implementation replaces its stub.
+ /* CHANGED: check physical setup before moving. The axle, NOT the
+  * forward sensor, must be positioned at the centre of the yellow patch.
+  * With the axle centred, the forward sensor should be over a black road.
+  */
+ int obs[4] = {-1,-1,-1,-1};
+ const int order[4] = {1,2,3,0};  /* FR,RR,RL,FL */
+ const double angles[4] = {45.0,135.0,225.0,315.0};
+ double yaw = 0.0;
+ int initial, k;
  *tl=*tr=*br=*bl=-1;
- if(!w2::centred) return 0;
- int obs[4]; double yaw=0;
- // Clockwise relative corner angles from current forward direction: FL, FR, RR, RL.
- const double angles[4]={-45,45,135,225};
- for(int k=0;k<4;k++) {
-  if(!w2::rotate(angles[k]-yaw)) return 0;
-  yaw=angles[k]; usleep(100000);
-  obs[k]=w2::colour(9);
-  if(obs[k]!=2 && obs[k]!=3 && obs[k]!=6) {
-   fprintf(stderr,"Corner %d invalid (%d): check scan radius/centring/colour calibration.\n",k,obs[k]);
-   w2::rotate(360-yaw); w2::stop(); return 0;
-  }
-  w2::tone(obs[k]);
+ if (!w2_centred) return 0;
+ initial = w2_colour(5);
+ if (initial != 1) {
+  fprintf(stderr, "SCAN NOT STARTED: front sensor colour=%d, expected BLACK.\n", initial);
+  fprintf(stderr, "Place wheel axle (not sensor) at intersection centre, facing a black street.\n");
+  (void)w2_stop(); return 0;
  }
- // Return to original forward heading; reacquire the street using colour feedback.
- if(!w2::rotate(360-yaw) || !w2::acquire(false)) return 0;
+ for (k=0; k<4 && !w2_interrupted; ++k) {
+  int c;
+  double delta=angles[k]-yaw;
+  /* Never ask for >90 degrees in a single scan move. */
+  if (delta < 0.0 || delta > 90.0 || !w2_rotate(delta)) goto scan_failed;
+  yaw=angles[k];
+  w2_sleep(80000);
+  c=w2_colour(9);
+  fprintf(stderr,"Scan corner %d at heading +%.0f deg: %s (%d)\n",
+          order[k],yaw,c>=0 && c<=6?w2_names[c]:"error",c);
+  if (c!=2 && c!=3 && c!=6) {
+   fprintf(stderr,"Invalid corner colour. Check wheel-axle centering and W2_TURN_SCALE.\n");
+   goto scan_failed;
+  }
+  obs[order[k]]=c;
+  (void)w2_tone(c);
+ }
+ if (w2_interrupted || !w2_rotate(360.0-yaw)) goto scan_failed;
+ yaw=360.0;
+ /* Unlike old code, DO NOT spin around searching for a road after 360 deg. */
+ if (w2_colour(5)!=1) {
+  fprintf(stderr,"Scan returned to incorrect heading/position; check turn scale.\n");
+  (void)w2_stop(); return 0;
+ }
  *tl=obs[0]; *tr=obs[1]; *br=obs[2]; *bl=obs[3];
  printf("Scan robot-relative FL FR RR RL: %d %d %d %d\n",*tl,*tr,*br,*bl);
  return 1;
- 
+
+scan_failed:
+ /* CHANGED: original code issued 405-degree recovery from yaw=-45!
+  * Recover the shortest way (at most 180 deg), then stop. Do not search.
+  */
+ if (!w2_interrupted) {
+  double heading=fmod(yaw,360.0);
+  double back=-heading;
+  if (back < -180.0) back+=360.0;
+  if (back > 180.0) back-=360.0;
+  if (fabs(back)>1.0) (void)w2_rotate(back);
+ }
+ (void)w2_stop();
+ return 0;
 }
 
 int turn_at_intersection(int turn_direction)
@@ -364,10 +441,13 @@ int turn_at_intersection(int turn_direction)
   * 
   * You can use the return value to indicate success or failure, or to inform your code of the state of the bot
   */
-  // Encoder angle followed by a small colour-feedback street search.
-  if(!w2::centred || (turn_direction!=0 && turn_direction!=1)) return 0;
-  if(!w2::rotate(turn_direction==0?90:-90)) return 0;
-  return w2::acquire(false)?1:0;
+  // CHANGED: avoid blind corrective spins after a 90-degree turn.
+  // The wheel axle should still be at the yellow centre, the sensor on black.
+  if(!w2_centred || (turn_direction!=0 && turn_direction!=1)) return 0;
+  if(!w2_rotate(turn_direction==0?90:-90)) return 0;
+  if(w2_colour(5)==1) return 1;
+  fprintf(stderr,"90-degree turn did not end over black. Check W2_TURN_SCALE.\n");
+  (void)w2_stop(); return 0;
 }
 
 int robot_localization(int *robot_x, int *robot_y, int *direction)
@@ -428,28 +508,28 @@ int robot_localization(int *robot_x, int *robot_y, int *direction)
  // Motion mixes intended transition with residual probability; every update normalizes.
  *robot_x=*robot_y=*direction=-1;
  if(!find_street() || drive_along_street()!=1) return 0;
- for(int n=0;n<W2_MAX_EXPLORE && !w2::interrupted;n++) {
+ for(int n=0;n<W2_MAX_EXPLORE && !w2_interrupted;n++) {
   int obs[4]; if(!scan_intersection(&obs[0],&obs[1],&obs[2],&obs[3])) return 0;
-  if(!w2::observe(obs)) return 0;
-  int x,y,d; double p=w2::best(x,y,d);
+  if(!w2_observe(obs)) return 0;
+  int x,y,d; double p=w2_best(&x,&y,&d);
   printf("Observation %d: best=(%d,%d), heading=%d, probability=%.6f\n",n+1,x,y,d,p);
   if(n>=2 && p>=W2_CONFIDENCE) {
-   *robot_x=x; *robot_y=y; *direction=d; w2::tone(7); return 1;
+   *robot_x=x; *robot_y=y; *direction=d; w2_tone(7); return 1;
   }
   // Seeded pseudo-random exploration includes both turns and straight segments.
   int action=rand()%3;
   if(action) {
    int turn=action==1?0:1;
    if(!turn_at_intersection(turn)) return 0;
-   w2::predict_turn(turn==0?1:-1);
+   w2_predict_turn(turn==0?1:-1);
   }
   int result=drive_along_street();
-  if(result==1) w2::predict_step();
+  if(result==1) w2_predict_step();
   else if(result==2) {
    // No forward cell transition: travel out and back to the SAME intersection.
-   w2::boundary_evidence();
-   if(!w2::move(-15) || !w2::rotate(180) || !w2::acquire(false)) return 0;
-   w2::predict_turn(2);
+   w2_boundary_evidence();
+   if(!w2_move(-15) || !w2_rotate(180) || !w2_acquire(0)) return 0;
+   w2_predict_turn(2);
    if(drive_along_street()!=1) return 0;
   } else return 0;
  }
@@ -479,6 +559,8 @@ int go_to_target(int robot_x, int robot_y, int direction, int target_x, int targ
    *   TO DO  -   Complete this function
    ***********************************************************************************************************************/
   // Week 3 target-navigation placeholder; never called by Week 2.
+  (void)robot_x; (void)robot_y; (void)direction;
+  (void)target_x; (void)target_y;
   fprintf(stderr,"Target navigation is not part of this Week 2 implementation.\n");
   return(0);  
 }
@@ -505,10 +587,10 @@ void calibrate_sensor(void)
    *   OIPTIONAL TO DO  -   Complete this function
    ***********************************************************************************************************************/
   // Calibration runs before main's normal connection, so own its socket.
-  if(!w2::connect()) {fprintf(stderr,"Bluetooth connection failed.\n"); return;}
-  w2::calibrated=w2::calibration();
-  fprintf(stderr,"Calibration %s.\n",w2::calibrated?"saved":"failed");
-  w2::close();  
+  if(!w2_connect()) {fprintf(stderr,"Bluetooth connection failed.\n"); return;}
+  w2_calibrated=w2_calibration();
+  fprintf(stderr,"Calibration %s.\n",w2_calibrated?"saved":"failed");
+  w2_close();  
 }
 
 int parse_map(unsigned char *map_img, int rx, int ry)
