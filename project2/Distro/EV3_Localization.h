@@ -59,17 +59,17 @@ code that you have to complete in order to implement the localization algorithms
 */
 
 
-#ifndef __localization_header
-#define __localization_header
+#ifndef EV3_LOCALIZATION_H
+#define EV3_LOCALIZATION_H
 
 #include<stdio.h>
 #include<stdlib.h>
 #include<math.h>
-#include<malloc.h>
+#include<string.h> /* CHANGED: standard C instead of nonstandard malloc.h. */
 #include "./EV3_RobotControl/btcomm.h"
 
 #ifndef HEXKEY
-	#define HEXKEY "00:16:53:56:55:D9"	// <--- SET UP YOUR EV3's HEX ID here
+	#define HEXKEY "00:16:53:55:FF:85"	// <--- SET UP YOUR EV3's HEX ID here
 #endif
 
 int parse_map(unsigned char *map_img, int rx, int ry);
