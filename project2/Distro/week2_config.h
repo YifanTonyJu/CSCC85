@@ -10,7 +10,13 @@
 #define W2_WHEEL_MM 56.0
 #define W2_TRACK_MM 120.0              // distance between tire contact centres
 #define W2_SENSOR_FORWARD_MM 65.0      // axle midpoint -> downward sensor, positive forward
-#define W2_TURN_SCALE 1.0              // MUST be measured with a physical 90-degree turn
+/* CHANGED: Drivecenter ONLY. Travel this far after sensor first sees yellow.
+ * This is an adjustable commanded distance, not the sensor's physical offset.
+ * Start conservatively, then increase in small increments after measuring
+ * where the axle actually stops. It does not affect the plain drive command.
+ */
+#define W2_DRIVECENTER_EXTRA_MM 45.0
+#define W2_TURN_SCALE 0.89              // MUST be measured with a physical 90-degree turn
 /* Angle scale is not auto-calibrated. Change W2_TURN_SCALE only after turn test. */
 #define W2_SPEED 20         // slightly faster; reduce if braking overshoots
 #define W2_TURN_SPEED 12
@@ -25,6 +31,16 @@
 #define W2_CONFIDENCE 0.90
 #define W2_CAL_FILE "week2_colours.txt"
 
+/* Oct 18: straight driving only; retain tested centering speed and geometry. */
+#define W2_DRIVE_SPEED 16
+#define W2_SCAN_SETTLE_US 120000U
+#define W2_SCAN_RETRY_US 250000U
+#define W2_SCAN_ATTEMPTS 3
+#define W2_RECOVER_STEP_DEG 4.0
+#define W2_RECOVER_MAX_DEG 20.0
+#define W2_RECOVER_LIMIT 6
+#define W2_RECOVER_SETTLE_US 150000U
+
 /* CHANGED: Reject impossible EV3 port/motor settings at compile time. */
 #if W2_LEFT_PORT < 0 || W2_LEFT_PORT > 3 || \
     W2_RIGHT_PORT < 0 || W2_RIGHT_PORT > 3 || \
@@ -38,7 +54,8 @@
     (W2_RIGHT_SIGN != 1 && W2_RIGHT_SIGN != -1)
 #error "Motor directions must be either 1 or -1."
 #endif
-#if W2_SPEED < 1 || W2_SPEED > 100 || \
+#if W2_DRIVE_SPEED < 1 || W2_DRIVE_SPEED > 100 || \
+    W2_SPEED < 1 || W2_SPEED > 100 || \
     W2_TURN_SPEED < 1 || W2_TURN_SPEED > 100
 #error "Motor speed must be in [1,100]."
 #endif

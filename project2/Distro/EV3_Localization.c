@@ -302,20 +302,23 @@ int drive_along_street(void)
 static int drive_until_yellow(int centre_axle)
 {
   int departing = w2_centred;
+  int recoveries = 0;
   double travel = 0.0;
   int initial = w2_colour(5);
   w2_centred = 0;
   if (initial < 0 || initial == 5) { (void)w2_stop(); return 0; }
+  if (initial != 1 && initial != 4) {
+    int recovered = w2_edge_recover(!departing, "Drive start");
+    initial = recovered == 1 ? 1 : recovered == 2 ? 4 : -1;
+    if (initial < 0) return 0;
+  }
   if (departing && initial != 1) {
     fprintf(stderr, "Expected black beyond centered intersection, got %d.\n", initial);
     (void)w2_stop(); return 0;
   }
   if (initial == 4) {
     (void)w2_stop();
-    if (!centre_axle) {
-      fprintf(stderr, "Sensor already on yellow; stopped without centering.\n");
-      return 1;
-    }
+    if (!centre_axle) return 1;
     return w2_centre_intersection() ? 1 : 0;
   }
   if (initial != 1) {
@@ -324,14 +327,37 @@ static int drive_until_yellow(int centre_axle)
   }
   while (travel < W2_MAX_STREET_MM && !w2_interrupted) {
     double distance = fmin(W2_DRIVE_SEGMENT_MM, W2_MAX_STREET_MM-travel);
-    int result = w2_drive_segment(distance);
+    double actual = 0;
+    int result = w2_drive_segment(distance, &actual);
+    travel += actual;
+    if (result == 4) {
+      int found;
+      if (++recoveries > W2_RECOVER_LIMIT) {
+        fprintf(stderr, "Road recovery limit reached; check alignment/sensor.\n");
+        return 0;
+      }
+      fprintf(stderr, "Road recovery %d/%d (travel %.1f mm).\n",
+              recoveries, W2_RECOVER_LIMIT, travel);
+      found = w2_recover_road();
+      if (found == 1) { fprintf(stderr, "Black road confirmed; continuing.\n"); continue; }
+      if (found == 3) return 2;
+      if (found == 4) return centre_axle ? (w2_centre_intersection() ? 1 : 0) : 1;
+      if (found != 2) return 0;
+      /* Yellow encountered during a sideways probe does not establish an
+       * along-road approach suitable for the fixed 40 mm centering move. */
+      fprintf(stderr, "Yellow found during recovery; stopped. Re-align along road before centering.\n");
+      return centre_axle ? 0 : 1;
+    }
     if (result == 1) {
       if (!centre_axle) return 1;
       return w2_centre_intersection() ? 1 : 0;
     }
     if (result == 2) return 2;
     if (result != 3) return 0;
-    travel += distance;
+    if (actual < 0.1) {
+      fprintf(stderr,"No measurable forward progress; stopped.\n");
+      return 0;
+    }
   }
   (void)w2_stop();
   fprintf(stderr, "No yellow detected within %.0f mm; stopped.\n", W2_MAX_STREET_MM);
@@ -368,64 +394,75 @@ int scan_intersection(int *tl, int *tr, int *br, int *bl)
    *   TO DO  -   Complete this function
    ***********************************************************************************************************************/
 
- /* CHANGED: check physical setup before moving. The axle, NOT the
-  * forward sensor, must be positioned at the centre of the yellow patch.
-  * With the axle centred, the forward sensor should be over a black road.
+ /* CHANGED (scan rollback): restore the first clockwise 360-degree
+  * four-corner scan. Drive / drivecenter remain separate commands.
+  * Two wheels counter-rotate together via w2_rotate(), NOT one-wheel pivots.
+  * No scanning translation; a bounded road-edge check follows the circle.
+  *
+  * Starting at a yellow intersection with the AXLE centred and robot facing
+  * a street, sample at cumulative clockwise headings +45, +135, +225, +315.
+  * Corner indexing is relative to robot's ORIGINAL forward direction:
+  *   +45=FR(1), +135=RR(2), +225=RL(3), +315=FL(0).
+  * Finally rotate +45 degrees clockwise to complete exactly 360 commanded
+  * degrees. The final physical heading still depends on turn calibration.
+  * Read all four corners, even if one classification is uncertain; never
+  * spin backward as a "recovery" after a bad colour reading.
   */
- int obs[4] = {-1,-1,-1,-1};
- const int order[4] = {1,2,3,0};  /* FR,RR,RL,FL */
- const double angles[4] = {45.0,135.0,225.0,315.0};
- double yaw = 0.0;
- int initial, k;
+ const int corner_index[4]={1,2,3,0};
+ const char *corner_name[4]={"FR","RR","RL","FL"};
+ const double clockwise_increment[5]={45.0,90.0,90.0,90.0,45.0};
+ int readings[4]={-1,-1,-1,-1};
+ int valid=1;
+ int k;
+ double heading=0.0;
+
+ if (tl==NULL || tr==NULL || br==NULL || bl==NULL) return 0;
  *tl=*tr=*br=*bl=-1;
- if (!w2_centred) return 0;
- initial = w2_colour(5);
- if (initial != 1) {
-  fprintf(stderr, "SCAN NOT STARTED: front sensor colour=%d, expected BLACK.\n", initial);
-  fprintf(stderr, "Place wheel axle (not sensor) at intersection centre, facing a black street.\n");
-  (void)w2_stop(); return 0;
+ if (!w2_centred) {
+  fprintf(stderr,"Scan requires axle centred on a yellow intersection.\n");
+  return 0;
  }
+ if (!w2_stop()) { w2_centred=0; return 0; }
+ fprintf(stderr,"Scan: clockwise full circle, stationary votes with limited retries.\n");
  for (k=0; k<4 && !w2_interrupted; ++k) {
   int c;
-  double delta=angles[k]-yaw;
-  /* Never ask for >90 degrees in a single scan move. */
-  if (delta < 0.0 || delta > 90.0 || !w2_rotate(delta)) goto scan_failed;
-  yaw=angles[k];
-  w2_sleep(80000);
-  c=w2_colour(9);
-  fprintf(stderr,"Scan corner %d at heading +%.0f deg: %s (%d)\n",
-          order[k],yaw,c>=0 && c<=6?w2_names[c]:"error",c);
-  if (c!=2 && c!=3 && c!=6) {
-   fprintf(stderr,"Invalid corner colour. Check wheel-axle centering and W2_TURN_SCALE.\n");
-   goto scan_failed;
+  if (!w2_rotate(clockwise_increment[k])) {
+   w2_centred=0;
+   (void)w2_stop();
+   return 0;
   }
-  obs[order[k]]=c;
-  (void)w2_tone(c);
+  heading+=clockwise_increment[k];
+  c=w2_stationary_colour(1,corner_name[k]);
+  if (c<0) {
+   w2_centred=0;
+   fprintf(stderr,"Sensor communication failed/interrupted at %.0f degrees; stopping.\n", heading);
+   (void)w2_stop();
+   return 0;
+  }
+  readings[corner_index[k]]=c;
+  fprintf(stderr,"Clockwise %.0f deg, %s = %s (%d)\n",
+          heading, corner_name[k],c>=0 && c<=6?w2_names[c]:"unknown",c);
+  if (c!=2 && c!=3 && c!=6) {
+   fprintf(stderr,"  Corner does not read blue/green/white; continuing clockwise.\n");
+   valid=0;
+  } else {
+   (void)w2_tone(c);
+  }
  }
- if (w2_interrupted || !w2_rotate(360.0-yaw)) goto scan_failed;
- yaw=360.0;
- /* Unlike old code, DO NOT spin around searching for a road after 360 deg. */
- if (w2_colour(5)!=1) {
-  fprintf(stderr,"Scan returned to incorrect heading/position; check turn scale.\n");
-  (void)w2_stop(); return 0;
+ if (w2_interrupted) { w2_centred=0; (void)w2_stop(); return 0; }
+ if (!w2_rotate(clockwise_increment[4])) { w2_centred=0; (void)w2_stop(); return 0; }
+ if (!w2_stop()) { w2_centred=0; return 0; }
+ /* Verify the real end position instead of assuming 360 commanded degrees
+  * restored the heading. Apply bounded edge correction when necessary. */
+ if (w2_edge_recover(0,"Scan end road check")!=1) {
+  fprintf(stderr,"Scan did not finish over confirmed black road; localization stopped.\n");
+  w2_centred=0;
+  valid=0;
  }
- *tl=obs[0]; *tr=obs[1]; *br=obs[2]; *bl=obs[3];
+ *tl=readings[0]; *tr=readings[1]; *br=readings[2]; *bl=readings[3];
  printf("Scan robot-relative FL FR RR RL: %d %d %d %d\n",*tl,*tr,*br,*bl);
- return 1;
-
-scan_failed:
- /* CHANGED: original code issued 405-degree recovery from yaw=-45!
-  * Recover the shortest way (at most 180 deg), then stop. Do not search.
-  */
- if (!w2_interrupted) {
-  double heading=fmod(yaw,360.0);
-  double back=-heading;
-  if (back < -180.0) back+=360.0;
-  if (back > 180.0) back-=360.0;
-  if (fabs(back)>1.0) (void)w2_rotate(back);
- }
- (void)w2_stop();
- return 0;
+ if (!valid) fprintf(stderr,"Scan finished 360 deg but one or more corners are invalid.\n");
+ return valid;
 }
 
 int turn_at_intersection(int turn_direction)
@@ -445,7 +482,7 @@ int turn_at_intersection(int turn_direction)
   // The wheel axle should still be at the yellow centre, the sensor on black.
   if(!w2_centred || (turn_direction!=0 && turn_direction!=1)) return 0;
   if(!w2_rotate(turn_direction==0?90:-90)) return 0;
-  if(w2_colour(5)==1) return 1;
+  if(w2_edge_recover(0,"90-degree turn road check")==1) return 1;
   fprintf(stderr,"90-degree turn did not end over black. Check W2_TURN_SCALE.\n");
   (void)w2_stop(); return 0;
 }

@@ -38,8 +38,8 @@ static const int w2_dx[4] = {0, 1, 0, -1};
 static const int w2_dy[4] = {-1, 0, 1, 0};
 static int w2_ambient = 0;
 static double w2_white_ref[3] = {1, 1, 1};
-static double w2_black_limit = 0, w2_white_s_limit = 0;
-
+/* HSV V3: classification uses calibrated H, S and log(V), never RGB distances.
+ * RGB remains the physical sensor input and diagnostic output only. */
 static void w2_signal_stop(int signum)
 {
     (void)signum;
@@ -313,32 +313,32 @@ static void w2_hsv(const double rgb[3], double hsv[3])
     }
 }
 
-static double w2_score(const double hsv[3], int c)
+/* A circular hue residual is weighted by both saturations: hue has little
+ * meaning near white/grey. Dim black is NOT classified by V alone, because
+ * the measured blue patch can be equally dim. V is compared logarithmically
+ * to tolerate proportional illumination changes. */
+static double w2_hsv_score(const double hsv[3], int c)
 {
-    double d = 0;
-    int k;
-    /* Hue is undefined for black/white. Black uses value only. */
-    for (k = (c == 1 ? 2 : c == 6 ? 1 : 0); k < 3; ++k) {
-        double delta = k == 0 ? w2_hue_delta(hsv[k], w2_centre[c][k])
-                              : hsv[k] - w2_centre[c][k];
-        double z = delta / w2_spread[c][k];
-        d += z * z;
-    }
-    return d;
+    double sat = fmin(hsv[1], w2_centre[c][1]);
+    double h = sat * w2_hue_delta(hsv[0], w2_centre[c][0]) / w2_spread[c][0];
+    double ss = (hsv[1] - w2_centre[c][1]) / w2_spread[c][1];
+    double v = (log(hsv[2] + 0.01) - log(w2_centre[c][2] + 0.01)) /
+               w2_spread[c][2];
+    return h*h + ss*ss + v*v;
 }
 
 static int w2_classify(const double rgb[3])
 {
-    double hsv[3], best = 1e100;
+    double hsv[3], best = 1e100, second = 1e100;
     int c = 0, i;
     w2_hsv(rgb, hsv);
-    if (hsv[2] < w2_black_limit) return w2_score(hsv, 1) <= 36 ? 1 : 0;
-    if (hsv[1] < w2_white_s_limit) return w2_score(hsv, 6) <= 36 ? 6 : 0;
-    for (i = 2; i <= 5; ++i) {
-        double d = w2_score(hsv, i);
-        if (d < best) { best = d; c = i; }
+    if (!isfinite(hsv[2]) || hsv[2] <= 0.0) return 0;
+    for (i = 1; i <= 6; ++i) {
+        double d = w2_hsv_score(hsv, i);
+        if (d < best) { second = best; best = d; c = i; }
+        else if (d < second) second = d;
     }
-    return best <= 36 ? c : 0;
+    return best <= 36.0 && second >= best + 1.5 && second >= best * 1.8 ? c : 0;
 }
 
 static int w2_colour(int samples)
@@ -355,53 +355,245 @@ static int w2_colour(int samples)
     return votes[best] > samples / 2 ? best : 0;
 }
 
-/* CHANGED: Move smoothly within one finite segment, checking the sensor while
- * both motors run. Codes: 1 yellow, 2 red, 3 segment completed, 0 failure.
- * Black is the only safe transit colour; unexpected building/white/unknown
- * stops movement rather than spinning to search while the motor is active.
- */
-static int w2_drive_segment(double mm)
+/* Stationary observations: never turn to compensate for an invalid vote.
+ * Transport errors abort immediately; only classification uncertainty retries. */
+static int w2_stationary_colour(int building, const char *label)
 {
-    int left0, right0;
-    double degrees, deadline;
-    if (mm <= 0.0 || mm > W2_DRIVE_SEGMENT_MM || w2_interrupted) return 0;
-    if (!w2_encoders(&left0, &right0)) { (void)w2_stop(); return 0; }
-    degrees = mm * 360.0 / (3.141592653589793 * W2_WHEEL_MM);
-    if (!w2_begin_step(degrees, degrees, W2_SPEED)) return 0;
-    deadline = w2_now() + 3.0 + degrees / 30.0;
-    while (!w2_interrupted && w2_now() < deadline) {
-        int c = w2_colour(W2_DRIVE_SAMPLES);
-        int l, r;
-        if (c == 4) {
-            (void)w2_stop();
-            fprintf(stderr, "Yellow detected: braking at sensor position.\n");
-            return 1;
-        }
-        if (c == 5) {
-            (void)w2_stop();
-            fprintf(stderr, "Red map boundary: braking.\n");
-            return 2;
-        }
-        if (c != 1) {
-            /* Stop first; an edge may initially vote 'unknown'. */
-            (void)w2_stop();
-            if (c == 0 && w2_colour(5) == 4) {
-                fprintf(stderr, "Yellow confirmed after braking on an uncertain edge.\n");
-                return 1;
-            }
-            fprintf(stderr, "Drive stopped: unexpected colour %d (expected black).\n", c);
-            return 0;
-        }
-        if (!w2_encoders(&l, &r)) break;
-        if ((double)(l - left0) >= degrees - 3.0 &&
-            (double)(r - right0) >= degrees - 3.0) {
-            (void)w2_stop();
-            return 3;
+    int attempt;
+    for (attempt = 0; attempt < W2_SCAN_ATTEMPTS && !w2_interrupted; ++attempt) {
+        int c;
+        w2_sleep(attempt == 0 ? W2_SCAN_SETTLE_US : W2_SCAN_RETRY_US);
+        if (w2_interrupted) return -1;
+        c = w2_colour(building ? 9 : 5);
+        fprintf(stderr, "%s attempt %d/%d: %s (%d)\n", label, attempt+1,
+                W2_SCAN_ATTEMPTS, c >= 0 && c <= 6 ? w2_names[c] : "I/O failure", c);
+        if (c < 0) return -1;
+        if (building ? (c == 2 || c == 3 || c == 6) : c == 1) return c;
+        /* A red road check is a boundary, not a reason to keep searching. */
+        if (!building && c == 5) return c;
+        {
+            double rgb[3], hsv[3];
+            if (!w2_raw(rgb)) return -1;
+            w2_hsv(rgb, hsv);
+            fprintf(stderr, "  diagnostic RGB=%.0f,%.0f,%.0f HSV=%.1f,%.3f,%.3f\n",
+                    rgb[0],rgb[1],rgb[2],hsv[0],hsv[1],hsv[2]);
         }
     }
-    (void)w2_stop();
-    fprintf(stderr, "Drive segment failed, timed out or was interrupted.\n");
     return 0;
+}
+
+/* Limited in-place recovery after a stopped road departure. A successful
+ * black vote is confirmed by a second batch. This aligns the front sensor
+ * with the road; it does not measure the exact road centre or robot yaw.
+ * Colour helper: 1=black, 2=yellow, 3=red, 0=not found, -1=I/O failure. */
+static int w2_recovery_colour(void)
+{
+    int c = w2_colour(5);
+    if (c < 0 || w2_interrupted) return -1;
+    if (c == 5) return 3;
+    if (c == 4) return 2;
+    if (c == 1) {
+        c = w2_colour(5);
+        if (c < 0 || w2_interrupted) return -1;
+        if (c == 1) return 1;
+        if (c == 5) return 3;
+        if (c == 4) return 2;
+    }
+    return 0;
+}
+
+/* Recovery-only tuning lives here so replacing this header cannot overwrite
+ * experimentally tuned drivecenter/normal turn settings in week2_config.h.
+ * These replace the old W2_RECOVER_STEP_DEG/MAX_DEG/SETTLE_US settings.
+ * The per-street W2_RECOVER_LIMIT still applies. */
+#define W2_ROAD_RECOVERY_SPEED 7
+#define W2_ROAD_RECOVERY_STEP_DEG 5.0
+#define W2_ROAD_RECOVERY_MAX_DEG 40.0
+#define W2_ROAD_RECOVERY_SETTLE_US 250000U
+
+/* Absolute encoder targets keep interrupted probes from accumulating a
+ * guessed angle. Both outward and return paths use live colour readings.
+ * 0=target reached, 1=black, 2=yellow, 3=red, -1=failure. */
+static int w2_recovery_trials = 0;
+static int w2_recovery_target(double target_l, double target_r)
+{
+    double start = w2_now(), deadline;
+    int moving = 0, result = -1;
+    if (start < 0.0) return -1;
+    deadline = start + 15.0;
+    while (!w2_interrupted) {
+        int l, r, c;
+        double now = w2_now(), dl, dr;
+        if (now < 0.0 || now >= deadline) break;
+        if (!w2_encoders(&l, &r)) break;
+        dl = target_l - l; dr = target_r - r;
+        if (!moving) {
+            if (fabs(dl) <= 3.0 && fabs(dr) <= 3.0) {
+                result = 0; break;
+            }
+            if (!w2_begin_step(dl, dr, W2_ROAD_RECOVERY_SPEED)) break;
+            moving = 1;
+        }
+        /* Single live sample minimizes travel before braking. Confirmation
+         * takes place with the wheels stopped, never while crossing a line. */
+        c = w2_colour(1);
+        if (c < 0) break;
+        if (c == 1 || c == 4 || c == 5) {
+            if (!w2_stop()) return -1;
+            moving = 0;
+            if (c == 5) { result = 3; break; }
+            w2_sleep(W2_ROAD_RECOVERY_SETTLE_US);
+            c = w2_recovery_colour();
+            fprintf(stderr, "Recovery stopped observation=%d.\n", c);
+            if (c != 0) { result = c; break; }
+            /* Rejected candidate: resume toward the same absolute target. */
+            continue;
+        }
+        if (fabs(dl) <= 3.0 && fabs(dr) <= 3.0) {
+            result = 0; break;
+        }
+    }
+    if (!w2_stop()) return -1;
+    return w2_interrupted ? -1 : result;
+}
+
+/* Context-aware edge correction. Unknown is permitted to trigger a small
+ * bounded probe after stationary retries; it is never accepted as road.
+ * 1=black, 2=yellow (only when allowed), 0=not found, -1=failure/red.
+ * At intersections +/-12 degrees prevents searching for a different street.
+ */
+static int w2_edge_recover(int allow_yellow, const char *label)
+{
+    int attempt, c, l0, r0;
+    double angle;
+    if (!w2_stop()) return -1;
+    for (attempt=0; attempt<3 && !w2_interrupted; ++attempt) {
+        w2_sleep(W2_ROAD_RECOVERY_SETTLE_US);
+        c=w2_recovery_colour();
+        fprintf(stderr,"%s stationary %d/3: result=%d.\n",label,attempt+1,c);
+        if (c<0 || c==3) return -1;
+        if (c==1 || (allow_yellow && c==2)) return c;
+        if (c==2) return 0; /* black-only contexts must not cross yellow */
+    }
+    if (w2_interrupted || !w2_encoders(&l0,&r0)) return -1;
+    for (angle=3.0; angle<=12.0; angle+=3.0) {
+        int sign, leg;
+        for (sign=1; sign>=-1; sign-=2) {
+            double d=sign*angle*W2_TRACK_MM/W2_WHEEL_MM*W2_TURN_SCALE;
+            for (leg=0; leg<2; ++leg) {
+                fprintf(stderr,"%s edge probe: target=%+.1f degrees.\n",
+                        label,leg?0.0:sign*angle);
+                c=w2_recovery_target(l0+(leg?0.0:d),r0-(leg?0.0:d));
+                if(c<0 || c==3) return -1;
+                if(c==1 || (allow_yellow && c==2)) {
+                    w2_recovery_trials=3;
+                    return c;
+                }
+                if(c==2) return 0;
+            }
+        }
+    }
+    fprintf(stderr,"%s: no confirmed road within +/-12 degrees; stopped.\n",label);
+    return 0;
+}
+
+/* Require persistent evidence before steering. Unknown-only observations
+ * stop the run rather than inventing a direction from uncertain colour. */
+static int w2_recover_road(void)
+{
+    double angle;
+    int c, attempt, known_off = 0, l0, r0;
+    if (!w2_stop()) return -1;
+    for (attempt = 0; attempt < 3 && !w2_interrupted; ++attempt) {
+        w2_sleep(W2_ROAD_RECOVERY_SETTLE_US);
+        c = w2_recovery_colour();
+        fprintf(stderr, "Stationary road check %d/3: result=%d.\n", attempt+1,c);
+        if (c == 1) { w2_recovery_trials = 3; return 1; }
+        if (c == 2) return 4;
+        if (c != 0) return c;
+        c = w2_colour(5);
+        if (c < 0) return -1;
+        if (c == 5) return 3;
+        if (c == 4) return 4;
+        if (c == 2 || c == 3 || c == 6) ++known_off;
+    }
+    if (w2_interrupted || known_off < 2) {
+        if (w2_interrupted) return -1;
+        c = w2_edge_recover(0, "Uncertain road");
+        return c == 1 ? 1 : -1;
+    }
+    if (!w2_encoders(&l0, &r0)) return -1;
+    for (angle = W2_ROAD_RECOVERY_STEP_DEG; angle <= W2_ROAD_RECOVERY_MAX_DEG;
+         angle += W2_ROAD_RECOVERY_STEP_DEG) {
+        int sign;
+        for (sign = 1; sign >= -1; sign -= 2) {
+            double d = sign * angle * W2_TRACK_MM / W2_WHEEL_MM * W2_TURN_SCALE;
+            int leg;
+            for (leg = 0; leg < 2; ++leg) {
+                c = w2_recovery_target(l0 + (leg ? 0.0 : d),
+                                       r0 - (leg ? 0.0 : d));
+                if (c == 1) { w2_recovery_trials = 3; return 1; }
+                if (c == 3) {
+                    fprintf(stderr, "Red during angled recovery; stopped.\n");
+                    return -1;
+                }
+                if (c != 0) return c;
+            }
+        }
+    }
+    fprintf(stderr, "Road not found within +/-%.0f degrees; stopped.\n",
+            W2_ROAD_RECOVERY_MAX_DEG);
+    return 0;
+}
+
+/* Finite live-sampled straight motion. 1=yellow, 2=red, 3=complete,
+ * 4=off-road (stopped, caller may recover), 0=hardware/timeout failure.
+ * Actual encoder travel is reported even when the segment stops early. */
+static int w2_drive_segment(double mm, double *travelled)
+{
+    int left0, right0, result = 0;
+    double degrees, deadline, start;
+    *travelled = 0.0;
+    if (mm <= 0 || mm > W2_DRIVE_SEGMENT_MM || w2_interrupted) return 0;
+    if (!w2_encoders(&left0, &right0)) { (void)w2_stop(); return 0; }
+    if (w2_recovery_trials > 0) {
+        mm = fmin(mm, 12.0);
+        fprintf(stderr, "Recovery verification: %.1f mm at speed 10.\n", mm);
+    }
+    degrees = mm * 360.0 / (3.141592653589793 * W2_WHEEL_MM);
+    if (!w2_begin_step(degrees, degrees,
+                       w2_recovery_trials > 0 ? 10 : W2_DRIVE_SPEED)) return 0;
+    start = w2_now();
+    if (start < 0) { (void)w2_stop(); return 0; }
+    deadline = start + 3.0 + degrees / 30.0;
+    while (!w2_interrupted) {
+        int c, l, r;
+        double current = w2_now();
+        if (current < 0 || current >= deadline) break;
+        c = w2_colour(W2_DRIVE_SAMPLES);
+        if (c < 0) break;
+        if (c == 4) { result = 1; break; }
+        if (c == 5) { result = 2; break; }
+        if (c != 1) { result = 4; break; }
+        if (!w2_encoders(&l, &r)) break;
+        if ((double)(l-left0) >= degrees-3.0 && (double)(r-right0) >= degrees-3.0) {
+            result = 3; break;
+        }
+    }
+    if (!w2_stop()) return 0;
+    {
+        int l, r;
+        if (!w2_encoders(&l, &r)) return 0;
+        *travelled = fmax(0.0, ((double)l-left0 + (double)r-right0) * 0.5) *
+                      (3.141592653589793 * W2_WHEEL_MM) / 360.0;
+    }
+    if (w2_interrupted) return 0;
+    if (result == 3 && w2_recovery_trials > 0) --w2_recovery_trials;
+    if (result == 1) fprintf(stderr, "Yellow detected: braking at sensor position.\n");
+    else if (result == 2) fprintf(stderr, "Red boundary: braking.\n");
+    else if (result == 4) fprintf(stderr, "Off-road/uncertain colour: braked before recovery.\n");
+    else if (result == 0) fprintf(stderr, "Drive failed/stalled/timed out.\n");
+    return result;
 }
 
 static int w2_load(void)
@@ -410,26 +602,23 @@ static int w2_load(void)
     char magic[32] = {0};
     int ok, c, k;
     if (!f) return 0;
-    ok = fscanf(f, "%31s", magic) == 1 &&
-         strcmp(magic, "W2_HSV_PACKED16_V1") == 0;
+    ok = fscanf(f, "%31s", magic) == 1 && strcmp(magic, "W2_HSV_ONLY_V3") == 0;
     for (k = 0; ok && k < 3; ++k)
         if (fscanf(f, "%lf", &w2_white_ref[k]) != 1 ||
-            !isfinite(w2_white_ref[k]) || w2_white_ref[k] <= 0 ||
+            !isfinite(w2_white_ref[k]) || w2_white_ref[k] < 10 ||
             w2_white_ref[k] > 1023) ok = 0;
-    if (ok) {
-        ok = fscanf(f, "%lf%lf", &w2_black_limit, &w2_white_s_limit) == 2 &&
-             isfinite(w2_black_limit) && w2_black_limit > 0 &&
-             isfinite(w2_white_s_limit) && w2_white_s_limit > 0 &&
-             w2_white_s_limit < 1;
+    for (c = 1; ok && c <= 6; ++c) for (k = 0; ok && k < 3; ++k) {
+        if (fscanf(f, "%lf%lf", &w2_centre[c][k], &w2_spread[c][k]) != 2 ||
+            !isfinite(w2_centre[c][k]) || !isfinite(w2_spread[c][k]) ||
+            w2_spread[c][k] <= 0 || w2_centre[c][k] < 0 ||
+            (k == 0 && w2_centre[c][k] >= 360) ||
+            (k == 1 && w2_centre[c][k] > 1) ||
+            (k == 2 && w2_centre[c][k] <= 0)) ok = 0;
     }
-    for (c = 1; ok && c <= 6; ++c)
-        for (k = 0; ok && k < 3; ++k)
-            if (fscanf(f, "%lf%lf", &w2_centre[c][k], &w2_spread[c][k]) != 2 ||
-                !isfinite(w2_centre[c][k]) || !isfinite(w2_spread[c][k]) ||
-                w2_spread[c][k] <= 0) ok = 0;
     fclose(f);
     w2_calibrated = ok;
-    if (!ok) fprintf(stderr, "Invalid/old calibration. Recalibrate with this HSV version.\n");
+    if (!ok) fprintf(stderr, "Old/invalid calibration: recalibrate for HSV V3 (-1 -1).\n");
+    else fprintf(stderr, "Loaded HSV-only calibration V3.\n");
     return ok;
 }
 
@@ -495,30 +684,30 @@ static int w2_calibration(void)
         for (i = 0; i < 40; ++i)
             values[0][i] = anchor + w2_hue_delta(values[0][i], anchor);
         for (k = 0; k < 3; ++k) {
-            double floor_value;
             w2_centre[c][k] = w2_median(values[k], 40);
+            if (k == 2) for (i = 0; i < 40; ++i)
+                values[k][i] = log(values[k][i] + 0.01);
             qsort(values[k], 40, sizeof(double), w2_compare_doubles);
-            floor_value = k == 0 ? 8.0 : k == 1 ? 0.04 :
-                          fmax(0.025, w2_centre[c][2] * 0.12);
-            w2_spread[c][k] = fmax(floor_value,
-                                  (values[k][30] - values[k][10]) / 1.349);
+            w2_spread[c][k] = fmax(k == 0 ? 10.0 : k == 1 ? 0.06 : 0.25,
+                                   (values[k][30] - values[k][10]) / 1.349);
         }
         w2_centre[c][0] = fmod(w2_centre[c][0] + 720.0, 360.0);
-        printf("%s HSV centre: H=%.1f S=%.3f V=%.3f; spread=%.1f %.3f %.3f\n",
+        printf("%s HSV centre: H=%.1f S=%.3f V=%.3f; spread(H,S,logV)=%.1f %.3f %.3f\n",
                w2_names[c], w2_centre[c][0], w2_centre[c][1], w2_centre[c][2],
                w2_spread[c][0], w2_spread[c][1], w2_spread[c][2]);
     }
-    {
-        double min_v = w2_centre[2][2], min_s = w2_centre[2][1];
-        for (c = 2; c <= 6; ++c) min_v = fmin(min_v, w2_centre[c][2]);
-        for (c = 2; c <= 5; ++c) min_s = fmin(min_s, w2_centre[c][1]);
-        if (min_v <= w2_centre[1][2] + 0.03 ||
-            min_s <= w2_centre[6][1] + 0.08) {
-            fprintf(stderr, "HSV black/value or white/saturation separation too small. See printed RGB/HSV.\n");
-            return 0;
+    /* Verify class centres are distinguishable using the actual HSV metric. */
+    for (c = 1; c <= 6; ++c) {
+        int j;
+        for (j = c + 1; j <= 6; ++j) {
+            double separation = fmin(w2_hsv_score(w2_centre[c], j),
+                                     w2_hsv_score(w2_centre[j], c));
+            if (separation < 9.0) {
+                fprintf(stderr, "HSV overlap: %s / %s (%.2f); not saved.\n",
+                        w2_names[c], w2_names[j], separation);
+                return 0;
+            }
         }
-        w2_black_limit = (w2_centre[1][2] + min_v) / 2.0;
-        w2_white_s_limit = (w2_centre[6][1] + min_s) / 2.0;
     }
     /* Keep the original >=36/40 calibration acceptance criterion. */
     for (c = 1; c <= 6; ++c) {
@@ -539,9 +728,8 @@ static int w2_calibration(void)
         FILE *f = fopen(W2_CAL_FILE ".tmp", "w");
         int ok;
         if (!f) return 0;
-        fprintf(f, "W2_HSV_PACKED16_V1\n%.9g %.9g %.9g\n%.9g %.9g\n",
-                w2_white_ref[0], w2_white_ref[1], w2_white_ref[2],
-                w2_black_limit, w2_white_s_limit);
+        fprintf(f, "W2_HSV_ONLY_V3\n%.9g %.9g %.9g\n",
+                w2_white_ref[0], w2_white_ref[1], w2_white_ref[2]);
         for (c = 1; c <= 6; ++c) {
             for (k = 0; k < 3; ++k)
                 fprintf(f, "%.9g %.9g ", w2_centre[c][k], w2_spread[c][k]);
@@ -566,67 +754,76 @@ static int w2_tone(int c)
 /* Probe an angular window, returning to origin on unsuccessful probes. */
 static int w2_acquire(int allow_yellow)
 {
-    double angle;
-    int c = w2_colour(5);
-    /* Stop searching rather than rotating on an observed red boundary. */
-    if (c < 0 || c == 5) return 0;
-    if (c == 1 || (allow_yellow && c == 4)) return 1;
-    for (angle = 4.0; angle <= W2_SEARCH_DEG; angle += 4.0) {
-        int s;
-        for (s = 1; s >= -1; s -= 2) {
-            if (!w2_rotate(s * angle)) return 0;
-            c = w2_colour(5);
-            if (c < 0 || c == 5) { (void)w2_stop(); return 0; }
-            if (c == 1 || (allow_yellow && c == 4)) return 1;
-            if (!w2_rotate(-s * angle)) return 0;
-        }
-    }
-    return 0;
+    int c=w2_edge_recover(allow_yellow, "Road acquisition");
+    return c==1 || (allow_yellow && c==2);
 }
 
-/* CHANGED: Only called by 'drivecenter' / localization, never by plain
- * 'drive'. This moves the WHEEL AXLE onto yellow after the FORWARD-MOUNTED
- * sensor has detected it, so some continued forward travel is intentional.
- * Geometry is a physical parameter; we must not guess a new sensor offset.
+/* CHANGED (drivecenter fix): Do not attempt many 4-mm stop/start moves
+ * while crossing yellow. Such tiny encoder-controlled moves may stall, and
+ * the old exit-yellow calculation also rejected short sensor offsets.
+ *
+ * From the first confirmed yellow detection, advance the user-configured
+ * W2_DRIVECENTER_EXTRA_MM with a single bounded EV3 motor command. Poll the
+ * colour sensor and encoders during the move, stopping on red, buildings,
+ * persistent unknown readings, stalled motors or a timed-out command.
+ * This is an empirically calibrated stopping position, NOT an automatic
+ * measurement of the intersection's geometric centre.
  */
 static int w2_centre_intersection(void)
 {
-    double span = 0.0;
-    while (span < W2_MAX_YELLOW_SPAN_MM && !w2_interrupted) {
-        int c;
-        if (!w2_move(W2_STEP_MM)) return 0;
-        span += W2_STEP_MM;
-        c = w2_colour(5);
-        if (c < 0 || c == 5 || c == 0) {
-            (void)w2_stop();
-            fprintf(stderr, "Unsafe/uncertain colour during centering: %d.\n", c);
-            return 0;
+    const double mm=W2_DRIVECENTER_EXTRA_MM;
+    const double degrees=mm*360.0/(3.141592653589793*W2_WHEEL_MM);
+    double done=0.0, start=w2_now();
+    int corrections=0;
+    w2_centred=0;
+    if(!isfinite(mm) || mm<5.0 || mm>120.0 || start<0.0) {
+        (void)w2_stop(); return 0;
+    }
+    fprintf(stderr,"Yellow found. Drivecenter advancing a fixed %.1f mm.\n",mm);
+    while(!w2_interrupted && done<degrees-3.0) {
+        int l0,r0,l,r,c,paused=0,finished=0;
+        double remaining=degrees-done, deadline, now=w2_now();
+        if(now<0.0 || now-start>90.0) break;
+        c=w2_colour(3);
+        if(c<0 || c==5) break;
+        if(c!=1 && c!=4) {
+            if(++corrections>3 || w2_edge_recover(1,"Centering")<=0) break;
         }
-        if (c != 4) {
-            double correction = W2_SENSOR_FORWARD_MM - span / 2.0;
-            int front_colour;
-            if (c != 1 || correction <= 0 || correction > W2_SENSOR_FORWARD_MM) {
-                (void)w2_stop();
-                fprintf(stderr, "Centering geometry invalid: span=%.1f, colour=%d.\n", span, c);
-                return 0;
+        /* Snapshot AFTER rotation: recovery wheel travel must not count
+         * toward the experimentally chosen forward distance. */
+        if(!w2_encoders(&l0,&r0)) break;
+        if(!w2_begin_step(remaining,remaining,
+                          corrections ? 10 : W2_SPEED)) break;
+        deadline=w2_now()+3.0+remaining/30.0;
+        while(!w2_interrupted) {
+            now=w2_now();
+            if(now<0.0 || now>=deadline) break;
+            c=w2_colour(3);
+            if(c<0 || c==5) break;
+            if(c!=1 && c!=4) { paused=1; break; }
+            if(!w2_encoders(&l,&r)) break;
+            if(l-l0>=remaining-3.0 && r-r0>=remaining-3.0) {
+                finished=1; break;
             }
-            fprintf(stderr, "Yellow span ~%.1f mm; moving axle another %.1f mm to centre.\n",
-                    span, correction);
-            if (!w2_move(correction)) return 0;
-            front_colour = w2_colour(5);
-            if (front_colour != 1) {
-                (void)w2_stop();
-                fprintf(stderr, "Axle-centre check failed (front sensor colour=%d, expected black).\n",
-                        front_colour);
-                return 0;
-            }
-            w2_centred = 1;
-            fprintf(stderr, "Axle positioned near intersection centre (sensor is forward on black).\n");
+        }
+        if(!w2_stop() || !w2_encoders(&l,&r)) return 0;
+        done+=fmax(0.0,((double)l-l0+(double)r-r0)*0.5);
+        if(w2_interrupted || (!paused && !finished)) break;
+        if(paused) {
+            fprintf(stderr,"Centering paused at %.1f/%.1f mm; checking edge.\n",
+                    done*3.141592653589793*W2_WHEEL_MM/360.0,mm);
+            if(++corrections>3 || w2_edge_recover(1,"Centering")<=0) break;
+            /* Continue only the untravelled portion. */
+        }
+        if(done>=degrees-3.0) {
+            w2_centred=1;
+            fprintf(stderr,"Drivecenter finished: forward travel %.1f mm.\n",
+                    done*3.141592653589793*W2_WHEEL_MM/360.0);
             return 1;
         }
     }
     (void)w2_stop();
-    fprintf(stderr, "Yellow span too long; centering aborted.\n");
+    fprintf(stderr,"Drivecenter stopped: recovery limit, no road, red, I/O or stall.\n");
     return 0;
 }
 
