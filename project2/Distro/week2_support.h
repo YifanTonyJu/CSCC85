@@ -8,6 +8,7 @@
  * Included only by EV3_Localization.c (one translation unit).
  */
 #include "week2_config.h"
+#include "project2_config.h"
 #include <errno.h>
 #include <math.h>
 #include <poll.h>
@@ -24,10 +25,22 @@
 #define MSG_NOSIGNAL 0
 #endif
 
+#ifndef EV3_OFFLINE_TEST
 extern int *socket_id;
+#endif
+/* Latched only by road/drive checks, not by building scans. */
+static int p2_red_seen = 0;
 extern int map[400][4], sx, sy;
 extern double beliefs[400][4];
 
+/* PROJECT2: hardware faults abort automatic retries. A trace records actual
+ * encoder displacements between stops, including in-place road corrections.
+ * It permits reversing a boundary excursion without a guessed turn/distance. */
+static int p2_hardware_fault = 0;
+static int p2_trace_enabled = 0, p2_trace_active = 0, p2_trace_count = 0;
+static int p2_trace_l0, p2_trace_r0, p2_trace_origin_l, p2_trace_origin_r;
+static double p2_trace[P2_TRACE_CAPACITY][2];
+static int w2_encoders(int *left, int *right);
 static volatile sig_atomic_t w2_interrupted = 0;
 static int w2_connected = 0, w2_calibrated = 0, w2_centred = 0;
 static double w2_centre[7][3], w2_spread[7][3];
@@ -88,7 +101,7 @@ static int w2_transfer(unsigned char *p, size_t n, int output)
             k = send(*socket_id, p, n, MSG_NOSIGNAL);
         else
             k = recv(*socket_id, p, n, 0);
-        if (k < 0 && errno == EINTR) continue;
+        if (k < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (k <= 0) return 0;
         p += (size_t)k;
         n -= (size_t)k;
@@ -121,13 +134,13 @@ static int w2_command(const unsigned char *ops, size_t ops_len, int globals,
     q[5] = (unsigned char)globals;
     q[6] = (unsigned char)((unsigned int)globals >> 8);
     if (ops_len != 0U) memcpy(q + 7, ops, ops_len);
-    if (!w2_transfer(q, q_len, 1) || !w2_transfer(length, 2, 0)) return 0;
+    if (!w2_transfer(q, q_len, 1) || !w2_transfer(length, 2, 0)) { p2_hardware_fault=1; return 0; }
     length_field = (unsigned int)length[0] + 256U * (unsigned int)length[1];
     if (length_field < 3U || length_field > sizeof(reply) ||
-        length_field != (unsigned int)globals + 3U) return 0;
-    if (!w2_transfer(reply, length_field, 0)) return 0;
+        length_field != (unsigned int)globals + 3U) { p2_hardware_fault=1; return 0; }
+    if (!w2_transfer(reply, length_field, 0)) { p2_hardware_fault=1; return 0; }
     if (reply[0] != (unsigned char)id || reply[1] != (unsigned char)(id >> 8) ||
-        reply[2] != 2U) return 0;
+        reply[2] != 2U) { p2_hardware_fault=1; return 0; }
     if (globals != 0) memcpy(data, reply + 3, (size_t)globals);
     return 1;
 }
@@ -155,7 +168,19 @@ static int w2_stop(void)
     const unsigned char ops[] = {
         0xA3, 0, (unsigned char)((1U << W2_LEFT_PORT) | (1U << W2_RIGHT_PORT)), 1
     };
-    return w2_command(ops, sizeof(ops), 0, NULL, 0);
+    /* PROJECT2: snapshot only after braking, never recursively issue a stop. */
+    int ok = w2_command(ops, sizeof(ops), 0, NULL, 0);
+    if (p2_trace_active) {
+        int l, r;
+        p2_trace_active=0;
+        if (!ok || !w2_encoders(&l,&r) || p2_trace_count>=P2_TRACE_CAPACITY) {
+            p2_hardware_fault=1;
+            return 0;
+        }
+        p2_trace[p2_trace_count][0]=(double)l-p2_trace_l0;
+        p2_trace[p2_trace_count++][1]=(double)r-p2_trace_r0;
+    }
+    return ok;
 }
 
 static int w2_encoders(int *left, int *right)
@@ -200,6 +225,17 @@ static int w2_begin_step(double left, double right, int speed)
         ops[used++] = 1;
     }
     if (used == 0U) return 1;
+    /* PROJECT2: refuse motion rather than lose the return path. */
+    if (p2_trace_enabled) {
+        if (p2_trace_active || p2_trace_count>=P2_TRACE_CAPACITY ||
+            !w2_encoders(&p2_trace_l0,&p2_trace_r0)) {
+            p2_hardware_fault=1; return 0;
+        }
+        if(p2_trace_count==0) {
+            p2_trace_origin_l=p2_trace_l0; p2_trace_origin_r=p2_trace_r0;
+        }
+        p2_trace_active=1;
+    }
     if (!w2_command(ops, used, 0, NULL, 0)) {
         (void)w2_stop();
         return 0;
@@ -226,10 +262,11 @@ static int w2_wheels(double left, double right, int speed)
         if (current < 0.0 || current >= deadline) break;
         w2_sleep(20000);
         if (!w2_encoders(&l, &r)) break;
-        if (fabs((double)(l - l0) - left) <= 3.0 &&
-            fabs((double)(r - r0) - right) <= 3.0) return w2_stop();
+        if (fabs(((double)l - l0) - left) <= 3.0 &&
+            fabs(((double)r - r0) - right) <= 3.0) return w2_stop();
     }
     (void)w2_stop();
+    p2_hardware_fault=1;
     fprintf(stderr, "Encoder move failed/stalled/interrupted.\n");
     return 0;
 }
@@ -269,6 +306,7 @@ static int w2_decode_nxt(const unsigned char out[12], double rgb[3])
     for (k = 0; k < 4; ++k)
         v[k] = (int)out[2 * k] + 256 * (int)out[2 * k + 1];
     for (k = 0; k < 4; ++k) if (v[k] > 1023) {
+        p2_hardware_fault=1;
         fprintf(stderr, "Invalid NXT RGB+A data: %d %d %d %d\n",
                 v[0], v[1], v[2], v[3]);
         return 0;
@@ -390,13 +428,13 @@ static int w2_recovery_colour(void)
 {
     int c = w2_colour(5);
     if (c < 0 || w2_interrupted) return -1;
-    if (c == 5) return 3;
+    if (c == 5) { p2_red_seen=1; return 3; }
     if (c == 4) return 2;
     if (c == 1) {
         c = w2_colour(5);
         if (c < 0 || w2_interrupted) return -1;
         if (c == 1) return 1;
-        if (c == 5) return 3;
+        if (c == 5) { p2_red_seen=1; return 3; }
         if (c == 4) return 2;
     }
     return 0;
@@ -441,7 +479,7 @@ static int w2_recovery_target(double target_l, double target_r)
         if (c == 1 || c == 4 || c == 5) {
             if (!w2_stop()) return -1;
             moving = 0;
-            if (c == 5) { result = 3; break; }
+            if (c == 5) { p2_red_seen=1; result = 3; break; }
             w2_sleep(W2_ROAD_RECOVERY_SETTLE_US);
             c = w2_recovery_colour();
             fprintf(stderr, "Recovery stopped observation=%d.\n", c);
@@ -513,14 +551,14 @@ static int w2_recover_road(void)
         if (c != 0) return c;
         c = w2_colour(5);
         if (c < 0) return -1;
-        if (c == 5) return 3;
+        if (c == 5) { p2_red_seen=1; return 3; }
         if (c == 4) return 4;
         if (c == 2 || c == 3 || c == 6) ++known_off;
     }
     if (w2_interrupted || known_off < 2) {
         if (w2_interrupted) return -1;
         c = w2_edge_recover(0, "Uncertain road");
-        return c == 1 ? 1 : -1;
+        return c == 1 ? 1 : p2_red_seen ? 3 : -1;
     }
     if (!w2_encoders(&l0, &r0)) return -1;
     for (angle = W2_ROAD_RECOVERY_STEP_DEG; angle <= W2_ROAD_RECOVERY_MAX_DEG;
@@ -534,8 +572,8 @@ static int w2_recover_road(void)
                                        r0 - (leg ? 0.0 : d));
                 if (c == 1) { w2_recovery_trials = 3; return 1; }
                 if (c == 3) {
-                    fprintf(stderr, "Red during angled recovery; stopped.\n");
-                    return -1;
+                    fprintf(stderr, "Red during angled recovery; boundary turn requested.\n");
+                    p2_red_seen=1; return 3;
                 }
                 if (c != 0) return c;
             }
@@ -573,10 +611,10 @@ static int w2_drive_segment(double mm, double *travelled)
         c = w2_colour(W2_DRIVE_SAMPLES);
         if (c < 0) break;
         if (c == 4) { result = 1; break; }
-        if (c == 5) { result = 2; break; }
+        if (c == 5) { p2_red_seen=1; result = 2; break; }
         if (c != 1) { result = 4; break; }
         if (!w2_encoders(&l, &r)) break;
-        if ((double)(l-left0) >= degrees-3.0 && (double)(r-right0) >= degrees-3.0) {
+        if (((double)l-left0) >= degrees-3.0 && ((double)r-right0) >= degrees-3.0) {
             result = 3; break;
         }
     }
@@ -785,7 +823,7 @@ static int w2_centre_intersection(void)
         double remaining=degrees-done, deadline, now=w2_now();
         if(now<0.0 || now-start>90.0) break;
         c=w2_colour(3);
-        if(c<0 || c==5) break;
+        if(c<0 || c==5) { if(c==5) p2_red_seen=1; break; }
         if(c!=1 && c!=4) {
             if(++corrections>3 || w2_edge_recover(1,"Centering")<=0) break;
         }
@@ -799,10 +837,10 @@ static int w2_centre_intersection(void)
             now=w2_now();
             if(now<0.0 || now>=deadline) break;
             c=w2_colour(3);
-            if(c<0 || c==5) break;
+            if(c<0 || c==5) { if(c==5) p2_red_seen=1; break; }
             if(c!=1 && c!=4) { paused=1; break; }
             if(!w2_encoders(&l,&r)) break;
-            if(l-l0>=remaining-3.0 && r-r0>=remaining-3.0) {
+            if((double)l-l0>=remaining-3.0 && (double)r-r0>=remaining-3.0) {
                 finished=1; break;
             }
         }
@@ -832,7 +870,10 @@ static int w2_normalize(void)
     double sum = 0;
     int i, d;
     for (i = 0; i < sx * sy; ++i)
-        for (d = 0; d < 4; ++d) sum += beliefs[i][d];
+        for (d = 0; d < 4; ++d) {
+            if (!isfinite(beliefs[i][d]) || beliefs[i][d]<0) return 0;
+            sum += beliefs[i][d];
+        }
     if (!(sum > 0) || !isfinite(sum)) return 0;
     for (i = 0; i < sx * sy; ++i)
         for (d = 0; d < 4; ++d) beliefs[i][d] /= sum;
@@ -874,7 +915,9 @@ static void w2_predict_step(void)
         next[i][d] += 0.10 * beliefs[i][d];
         if (x >= 0 && x < sx && y >= 0 && y < sy)
             next[x + y * sx][d] += 0.90 * beliefs[i][d];
-        else next[i][d] += 0.90 * beliefs[i][d];
+        /* PROJECT2: a confirmed next intersection is evidence against an
+         * outward-facing edge hypothesis. Keep only the 0.10 failure mass;
+         * do not invent a successful forward move that stayed on the edge. */
     }
     memcpy(beliefs, next, sizeof(next));
     (void)w2_normalize();

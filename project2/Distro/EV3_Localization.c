@@ -88,6 +88,7 @@
 
 #include "EV3_Localization.h"
 #include "week2_support.h"
+#include "project2_support.h" /* PROJECT2: complete mission and recovery. */
 
 /* CHANGED: Week 2 helper calls now use ISO C11 functions (w2_*). */
 
@@ -110,7 +111,7 @@ int main(int argc, char *argv[])
  sx=0;
  sy=0;
  
- if (argc<4)
+ if (argc<4 || argc>5)
  {
   fprintf(stderr,"Usage: EV3_Localization map_name dest_x dest_y\n");
   fprintf(stderr,"    map_name - should correspond to a properly formatted .ppm map image\n");
@@ -118,8 +119,18 @@ int main(int argc, char *argv[])
   exit(1);
  }
  snprintf(mapname,sizeof mapname,"%s",argv[1]); // Bounded path copy
- dest_x=atoi(argv[2]);
- dest_y=atoi(argv[3]);
+ /* PROJECT2: reject malformed coordinates instead of silently treating them as 0. */
+ if (!p2_integer(argv[2],&dest_x) || !p2_integer(argv[3],&dest_y)) {
+  fprintf(stderr,"Coordinates must be integers.\n"); return 1;
+ }
+ const char *mode=argc>4?argv[4]:"navigate";
+ if(strcmp(mode,"navigate") && strcmp(mode,"localize") && strcmp(mode,"sensor") &&
+    strcmp(mode,"drive") && strcmp(mode,"drivecenter") && strcmp(mode,"turntest") &&
+    strcmp(mode,"scan") && strcmp(mode,"left") && strcmp(mode,"right") &&
+    strcmp(mode,"check-map")) {
+  fprintf(stderr,"Unknown mode: %s\n",mode); return 1;
+ }
+ p2_rng ^= (unsigned int)time(NULL);
 
  if (dest_x==-1&&dest_y==-1)
  {
@@ -133,7 +144,7 @@ int main(int argc, char *argv[])
   * ****************************************************************************************************************/
  
  
- if (!w2_load()) { fprintf(stderr,"Run calibration first: ./EV3_Localization Map1.ppm -1 -1\n"); return 1; }
+ if (strcmp(mode,"check-map") && !w2_load()) { fprintf(stderr,"Run calibration first: ./EV3_Localization Map1.ppm -1 -1\n"); return 1; }
 
  // Your code for reading any calibration information should not go below this line //
  
@@ -151,6 +162,11 @@ int main(int argc, char *argv[])
   exit(1);
  }
 
+ /* PROJECT2: map parsing can be checked without calibration or a robot. */
+ if(!strcmp(mode,"check-map")) {
+  printf("Validated map: %d x %d intersections.\n",sx,sy);
+  free(map_image); return 0;
+ }
  if (dest_x<0||dest_x>=sx||dest_y<0||dest_y>=sy)
  {
   fprintf(stderr,"Destination location is outside of the map\n");
@@ -222,7 +238,7 @@ int main(int argc, char *argv[])
  // Default is the Week 2 demo, not final target navigation.
  int robot_x=-1, robot_y=-1, heading=-1;
  int success=0;
- const char *mode=argc>4?argv[4]:"localize";
+ /* PROJECT2: the legacy Week 2 comment above is retained; default is now navigate. */
  if (!strcmp(mode,"sensor")) {
   success=1;
   for(int i=0;i<200 && !w2_interrupted;i++) {
@@ -235,9 +251,15 @@ int main(int argc, char *argv[])
   }
   success=success && !w2_interrupted;
  } else if (!strcmp(mode,"drive")) {
-  success=find_street() && drive_until_yellow(0)==1;
+  if(find_street()) {
+   int r=p2_drive_mode(0);
+   success=r==1 || (r==2 && p2_return_from_boundary(0));
+  }
  } else if (!strcmp(mode,"drivecenter")) {
-  success=find_street() && drive_until_yellow(1)==1;
+  if(find_street()) {
+   int r=p2_drive_traced();
+   success=r==1 || (r==2 && p2_return_from_boundary(0));
+  }
  } else if (!strcmp(mode,"turntest")) {
   /* CHANGED: one clockwise 90-degree pivot to calibrate physical geometry. */
   fprintf(stderr,"Turn test: requesting one clockwise 90-degree axle pivot.\n");
@@ -247,11 +269,13 @@ int main(int argc, char *argv[])
   w2_centred=1;
   if(!strcmp(mode,"scan")) {int a,b,c,d; success=scan_intersection(&a,&b,&c,&d);}
   else success=turn_at_intersection(!strcmp(mode,"left")?1:0);
+ } else if (!strcmp(mode,"navigate")) {
+  success=p2_mission(dest_x,dest_y);
  } else if (!strcmp(mode,"localize")) {
   success=robot_localization(&robot_x,&robot_y,&heading);
  } else fprintf(stderr,"Unknown mode: %s\n",mode);
  w2_stop();
- fprintf(stderr,"Week 2 run %s. Target navigation belongs to Week 3.\n",success?"completed":"stopped without success");
+ fprintf(stderr,"Project 2 %s: %s.\n",mode,success?"completed":"stopped without success");
 
  // Cleanup and exit - DO NOT WRITE ANY CODE BELOW THIS LINE
  w2_close();
@@ -269,12 +293,26 @@ int find_street(void)
   * bot after calling this function
   */   
   // Bounded acquisition. Stop on red or failed sensor reads.
-  w2_centred=0;
-  for(int n=0;n<80 && !w2_interrupted;n++) {
-   int c=w2_colour(5);
-   if(c<0 || c==5) {w2_stop(); return 0;}
-   if(c==1 || c==4 || w2_acquire(1)) return 1;
-   if(!w2_move(W2_STEP_MM)) return 0;
+  /* PROJECT2: full angular acquisition, then bounded short translations.
+   * Red/transport failure stops acquisition. Do not move off the map while
+   * looking for a street. The normal road follower corrects residual yaw. */
+  w2_centred=0; p2_red_seen=0;
+  for(int ring=0;ring<8 && !w2_interrupted;ring++) {
+   for(int probe=0;probe<24 && !w2_interrupted;probe++) {
+    int c=w2_colour(5);
+    if(c<0) {w2_stop(); return 0;}
+    if(c==5) return p2_boundary_turn(0);
+    if(c==1 || c==4) return 1;
+    if(!w2_rotate(15.0)) return 0;
+   }
+   for(int step=0;step<8;step++) {
+    int c=w2_colour(3);
+    if(c<0) {w2_stop(); return 0;}
+    if(c==5) return p2_boundary_turn(0);
+    if(c==1 || c==4 || w2_acquire(1)) return 1;
+    if(p2_red_seen) return p2_boundary_turn(0);
+    if(p2_hardware_fault || !w2_move(W2_STEP_MM)) return 0;
+   }
   }
   w2_stop(); return 0;
 }
@@ -306,7 +344,7 @@ static int drive_until_yellow(int centre_axle)
   double travel = 0.0;
   int initial = w2_colour(5);
   w2_centred = 0;
-  if (initial < 0 || initial == 5) { (void)w2_stop(); return 0; }
+  if (initial < 0 || initial == 5) { (void)w2_stop(); return initial==5?2:0; }
   if (initial != 1 && initial != 4) {
     int recovered = w2_edge_recover(!departing, "Drive start");
     initial = recovered == 1 ? 1 : recovered == 2 ? 4 : -1;
@@ -481,8 +519,9 @@ int turn_at_intersection(int turn_direction)
   // CHANGED: avoid blind corrective spins after a 90-degree turn.
   // The wheel axle should still be at the yellow centre, the sensor on black.
   if(!w2_centred || (turn_direction!=0 && turn_direction!=1)) return 0;
-  if(!w2_rotate(turn_direction==0?90:-90)) return 0;
+  if(!w2_rotate(turn_direction==0?90:-90)) {w2_centred=0; return 0;}
   if(w2_edge_recover(0,"90-degree turn road check")==1) return 1;
+  w2_centred=0;
   fprintf(stderr,"90-degree turn did not end over black. Check W2_TURN_SCALE.\n");
   (void)w2_stop(); return 0;
 }
@@ -541,33 +580,59 @@ int robot_localization(int *robot_x, int *robot_y, int *direction)
    ***********************************************************************************************************************/
 
  // Current observation multiplies prior; do not reset at each intersection.
- // NXT samples vote after robust per-channel calibration. Uncertain scans stop the run.
+ // NXT samples vote after robust calibration; three valid corners suffice after retries.
  // Motion mixes intended transition with residual probability; every update normalizes.
- *robot_x=*robot_y=*direction=-1;
- if(!find_street() || drive_along_street()!=1) return 0;
- for(int n=0;n<W2_MAX_EXPLORE && !w2_interrupted;n++) {
-  int obs[4]; if(!scan_intersection(&obs[0],&obs[1],&obs[2],&obs[3])) return 0;
-  if(!w2_observe(obs)) return 0;
-  int x,y,d; double p=w2_best(&x,&y,&d);
-  printf("Observation %d: best=(%d,%d), heading=%d, probability=%.6f\n",n+1,x,y,d,p);
-  if(n>=2 && p>=W2_CONFIDENCE) {
-   *robot_x=x; *robot_y=y; *direction=d; w2_tone(7); return 1;
-  }
   // Seeded pseudo-random exploration includes both turns and straight segments.
-  int action=rand()%3;
-  if(action) {
-   int turn=action==1?0:1;
-   if(!turn_at_intersection(turn)) return 0;
-   w2_predict_turn(turn==0?1:-1);
-  }
-  int result=drive_along_street();
-  if(result==1) w2_predict_step();
-  else if(result==2) {
    // No forward cell transition: travel out and back to the SAME intersection.
-   w2_boundary_evidence();
-   if(!w2_move(-15) || !w2_rotate(180) || !w2_acquire(0)) return 0;
-   w2_predict_turn(2);
-   if(drive_along_street()!=1) return 0;
+ /* PROJECT2: the two legacy action comments above describe the older loop.
+  * The policy now scores predicted observations. Boundary recovery turns
+  * 180 degrees and drives forward to the same cell with opposite heading.
+  * HSV votes feed the current-observation likelihood in w2_observe; no past
+  * readings are multiplied again. A repeated boundary visit is not rescanned.
+  */
+ int observations=0,moves=0,need_scan=1;
+ if(!robot_x || !robot_y || !direction || sx<1 || sy<1) return 0;
+ *robot_x=*robot_y=*direction=-1;
+ if(!w2_centred) {
+  int arrived=0;
+  if(!find_street()) return 0;
+  for(int attempt=0;attempt<2;attempt++) {
+   int r=p2_drive_traced();
+   if(r==1) {arrived=1; break;}
+   if(r!=2 || !p2_return_from_boundary(0)) return 0;
+   arrived=1; break;
+  }
+  if(!arrived) return 0;
+ }
+ for(int actions=0;actions<4*W2_MAX_EXPLORE && !w2_interrupted;actions++) {
+  int x,y,d;
+  if(need_scan) {
+   int obs[4];
+   if(observations>=W2_MAX_EXPLORE || !p2_scan(obs) || !w2_observe(obs)) return 0;
+   observations++;
+   for(int i=0;i<sx*sy;i++) for(int h=0;h<4;h++) p2_visits[i]+=beliefs[i][h];
+   printf("Observation %d: best probability=%.6f\n",observations,w2_best(&x,&y,&d));
+   if(p2_confident(observations,moves,&x,&y,&d)) {
+    *robot_x=x; *robot_y=y; *direction=d;
+    printf("Localized: (%d,%d), heading=%d, scans=%d, moves=%d\n",x,y,d,observations,moves);
+    return w2_tone(7);
+   }
+  }
+  int action=p2_choose_action();
+  if(action) {
+   if(!turn_at_intersection(action>0?0:1)) return 0;
+   p2_travel_axis^=1;
+   w2_predict_turn(action);
+  }
+  int result=p2_drive_traced();
+  if(result==1) {
+   if(p2_last_distance<P2_MIN_CELL_MM) return 0;
+   p2_learn_distance(p2_last_distance);
+   w2_predict_step(); moves++; need_scan=1;
+  } else if(result==2) {
+   if(!p2_return_from_boundary(1)) return 0;
+   if(!p2_boundary_belief()) return 0;
+   need_scan=0;
   } else return 0;
  }
  return 0;
@@ -596,10 +661,40 @@ int go_to_target(int robot_x, int robot_y, int direction, int target_x, int targ
    *   TO DO  -   Complete this function
    ***********************************************************************************************************************/
   // Week 3 target-navigation placeholder; never called by Week 2.
-  (void)robot_x; (void)robot_y; (void)direction;
-  (void)target_x; (void)target_y;
-  fprintf(stderr,"Target navigation is not part of this Week 2 implementation.\n");
-  return(0);  
+  /* PROJECT2: supersedes the retained placeholder comment above.
+   * No building scans or belief changes during normal target navigation.
+   * Count confirmed centred intersections along a shortest grid route.
+   * Unexpected red or implausible travel requests a new localization pass.
+   * Communication/stall faults instead stop; no blind automatic retry.
+   */
+  p2_relocalize_needed=0;
+  if(!p2_inside(robot_x,robot_y) || !p2_inside(target_x,target_y) ||
+     direction<0 || direction>3 || !w2_centred) return 0;
+  while((robot_x!=target_x || robot_y!=target_y) && !w2_interrupted) {
+   int wanted=p2_next_heading(robot_x,robot_y,direction,target_x,target_y);
+   if(!p2_face(&direction,wanted)) {
+    p2_relocalize_needed=!p2_hardware_fault; return 0;
+   }
+   int result=p2_drive_traced();
+   if(result==2) {
+    /* An unexpected boundary invalidates navigation pose. Turn around,
+     * return to yellow and restart localization with a uniform prior. */
+    p2_relocalize_needed=p2_return_from_boundary(1); return 0;
+   }
+   if(result!=1 || !p2_distance_ok(p2_last_distance)) {
+    p2_relocalize_needed=!p2_hardware_fault; return 0;
+   }
+   robot_x+=w2_dx[direction]; robot_y+=w2_dy[direction];
+   printf("Navigation: (%d,%d), target=(%d,%d), travel=%.1f mm\n",
+          robot_x,robot_y,target_x,target_y,p2_last_distance);
+  }
+  if(w2_interrupted || !w2_stop()) return 0;
+  for(int note=0;note<3;note++) {
+   if(!w2_tone(5+note)) return 0;
+   w2_sleep(180000);
+  }
+  printf("Mission complete at (%d,%d).\n",robot_x,robot_y);
+  return 1;
 }
 
 void calibrate_sensor(void)
@@ -699,6 +794,9 @@ int parse_map(unsigned char *map_img, int rx, int ry)
     
  */    
  
+ /* PROJECT2: validate dimensions before any pixel arithmetic. */
+ if(!map_img || rx<1 || ry<1 || rx>10000 || ry>10000) return 0;
+ memset(map,0,sizeof(map)); sx=sy=0;
  int x,y;
  unsigned char R,G,B;
  int bx=0,by=0,dx=0,dy=0,wx=0,wy=0;         // Intersection geometry parameters
@@ -788,7 +886,7 @@ int parse_map(unsigned char *map_img, int rx, int ry)
   fprintf(stderr,"Map size: Number of horizontal intersections=%d, number of vertical intersections=%d\n",sx,sy);
 
   // Reject oversized or edge-clipped maps before indexing.
-  if(sx<1 || sy<1 || sx*sy>400 || bx-wx/2<0 || by-wy/2<0 ||
+  if(sx<1 || sy<1 || sx>20 || sy>20 || sx*sy>400 || bx-wx/2<0 || by-wy/2<0 ||
      bx+(sx-1)*dx+wx/2+wx>=rx || by+(sy-1)*dy+wy/2+wy>=ry) return 0;
 
   // Scan for building colours around each intersection

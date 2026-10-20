@@ -66,7 +66,14 @@ code that you have to complete in order to implement the localization algorithms
 #include<stdlib.h>
 #include<math.h>
 #include<string.h> /* CHANGED: standard C instead of nonstandard malloc.h. */
+#ifndef EV3_OFFLINE_TEST
 #include "./EV3_RobotControl/btcomm.h"
+#else
+/* Offline checks never connect to hardware or require BlueZ. */
+static int message_id_counter = 1;
+static int *socket_id = NULL;
+static int BT_open(const char *address) { (void)address; return -1; }
+#endif
 
 #ifndef HEXKEY
 	#define HEXKEY "00:16:53:55:FF:85"	// <--- SET UP YOUR EV3's HEX ID here
