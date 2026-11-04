@@ -340,7 +340,7 @@ int drive_along_street(void)
 static int drive_until_yellow(int centre_axle)
 {
   int departing = w2_centred;
-  int recoveries = 0;
+  unsigned long long recoveries = 0;
   double travel = 0.0;
   int initial = w2_colour(5);
   w2_centred = 0;
@@ -370,12 +370,9 @@ static int drive_until_yellow(int centre_axle)
     travel += actual;
     if (result == 4) {
       int found;
-      if (++recoveries > W2_RECOVER_LIMIT) {
-        fprintf(stderr, "Road recovery limit reached; check alignment/sensor.\n");
-        return 0;
-      }
-      fprintf(stderr, "Road recovery %d/%d (travel %.1f mm).\n",
-              recoveries, W2_RECOVER_LIMIT, travel);
+      ++recoveries;
+      fprintf(stderr, "Road recovery %llu (unlimited; travel %.1f mm).\n",
+              recoveries, travel);
       found = w2_recover_road();
       if (found == 1) { fprintf(stderr, "Black road confirmed; continuing.\n"); continue; }
       if (found == 3) return 2;

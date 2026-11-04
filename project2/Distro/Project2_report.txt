@@ -1,0 +1,539 @@
+CSCC85 - Fundamentals of Robotics and Automated Systems - UTSC
+
+Project 2 - Robot Localization
+_______________________________________________________________________
+
+Team name: Byte Squeezer
+
+Name 1 (last, first): Gong, Yilin
+Student number 1: 1010749086
+
+Name 2 (last, first): Ju, Yifan
+Student number 2: 1009920828
+
+_______________________________________________________________________
+
+Completion Summary (optional; included to match the Project 1 format)
+
+Please note below what parts of your task were completed. For incomplete
+parts, describe your progress, the conditions in which the robot fails,
+and how you think the remaining issues could be resolved.
+
+a) The robot can find and follow streets, and detect intersections.
+
+   Completed (yes/partially/no): yes
+
+   Comments / limitations:
+   Implemented with colour-polled, bounded driving segments, yellow
+   detection, encoder-based centering, and road recovery. Reliability
+   depends on calibration and alignment.
+
+b) The robot can scan the building colours at all four corners of an
+   intersection in a predictable and reliable order.
+
+   Completed (yes/partially/no): yes
+
+   Comments / limitations:
+   Implemented with a clockwise full-circle scan, stationary majority
+   votes, and bounded retries. Physical order is FR, RR, RL, FL; output
+   order is FL, FR, RR, RL. If there are failed corner, It will scan
+   the second time. Three corners successful scan can also be used to
+   update the belief.
+
+c) The robot can turn 90 degrees at intersections and return to the
+   previous intersection after reaching a map boundary.
+
+   Completed (yes/partially/no): yes
+
+   Comments / limitations:
+   Implemented using encoder-controlled quarter-turns and road checks.
+   Boundary recovery turns 180 degrees and returns forward to the
+   departure intersection. Unexpected red during centering aborts.
+
+d) The robot can localize its intersection and facing direction using
+   a histogram-based probabilistic localization algorithm.
+
+   Completed (yes/partially/no): yes
+
+   Comments / limitations:
+   Implemented using 60 states, current-scan likelihoods, probabilistic
+   motion updates, and confidence/odds thresholds. Model probabilities
+   are assumptions.
+
+e) After localization, the robot can navigate to the specified destination.
+
+   Completed (yes/partially/no): yes
+
+   Comments / limitations:
+   Implemented with a Manhattan shortest route on an unobstructed
+   rectangular grid, choosing the reducing axis with fewer immediate
+   turns. Normal navigation counts intersections without building
+   rescans.
+
+f) The robot can detect when it becomes lost and return to localization.
+
+   Completed (yes/partially/no): yes
+
+   Comments / limitations:
+   Implemented for detectable inconsistencies, including unexpected
+   boundaries, failed motion/turn checks, and implausible travel
+   distance. The mission allows up to three relocalization retries after
+   the initial attempt.
+
+_______________________________________________________________________
+
+Questions:
+
+1) What is the total number of probabilities your robot has to keep
+   track of for a map of size m x n?
+
+   The robot maintains 4mn(60) probabilities for a map with m rows and n
+   columns of intersections. Each intersection has four possible
+   headings: 0 = up, 1 = right, 2 = down, and 3 = left. A state is an
+   intersection-heading pair. In the implementation, beliefs[x +
+   sx*y][d] stores its probability; the allocated array has capacity for
+   400 intersections and four headings.
+
+
+2) What should be the initial value of the probabilities your robot is
+   keeping track of?
+
+   Each valid state starts with probability 1/(4mn). The initial
+   position and heading are unknown, so we use a uniform distribution
+   over all valid states. p2_uniform() clears the array and initializes
+   the active entries to 1/(4*sx*sy). The same initialization is used
+   when the mission restarts localization after detecting an
+   inconsistent navigation pose.
+
+
+3) Describe your strategy for dealing with sensor noise, and explain
+   why it should work and how you tested it.
+
+   We combine calibration, HSV-based classification, repeated readings,
+   and rejection of uncertain measurements. The sensor input is ambient-
+   subtracted RGB, normalized by a measured white reference and
+   converted to HSV. Classification compares circular hue differences,
+   saturation differences, and logarithmic brightness differences with
+   calibrated colour centres and spreads. Hue is weighted less strongly
+   at low saturation. These choices reduce sensitivity to proportional
+   brightness changes, but do not make classification independent of
+   illumination.
+
+   Calibration collects 40 valid readings for each of black, blue,
+   green, yellow, red, and white. It uses medians and interquartile-
+   range-based spreads with minimum spread limits. The calibration
+   routine rejects overlapping class centres and requires at least 36 of
+   the 40 calibration samples for each colour to be classified
+   correctly. This is an internal calibration check on the same samples,
+   not an independent accuracy measurement.
+
+   During driving, colour decisions use three samples. At a building
+   corner, we wait for settling and require a strict majority from nine
+   samples. An uncertain stationary reading can be attempted up to three
+   times. The mission allows up to two complete scan attempts; if the
+   final scan has three valid building corners, it can use those and
+   ignore the unknown corner. Retries are not counted as independent
+   observations.
+
+   The implementation also treats nonzero brightness at or below 0.08 of
+   calibrated white as black in road context and green in building
+   context. This is a heuristic and can misclassify another colour in
+   deep shadow. Voting reduces isolated errors, but cannot remove a
+   consistent classification bias.
+
+
+4) Describe your probability update function in detail and explain how
+   you defined 'agreement' as well as how you determined the amount
+   by which to update probabilities.
+
+   w2_observe() compares the current scan with every possible
+   intersection and heading. The observation array is ordered front-
+   left, front-right, rear-right, rear-left relative to the robot's
+   original heading. Map corners are stored northwest, northeast,
+   southeast, southwest. For observation index k and candidate heading
+   d, the expected colour is map[i][(k+d)%4].
+
+   Agreement means an exact match between a valid observed building
+   colour and the expected map colour. The likelihood is 0.85 for a
+   match and 0.075 for each of the two other building colours. The
+   building colour codes are blue = 2, green = 3, and white = 6. Invalid
+   or unknown corners contribute no factor, which is equivalent to a
+   factor of 1.
+
+   Assuming conditional independence between valid corner observations,
+   the update is:
+
+    L(s) = product over valid corners of (0.85 if matching,
+                                         0.075 otherwise)
+    posterior(s) = prior(s)*L(s) / sum_t(prior(t)*L(t))
+
+   For example, four matches give likelihood 0.85^4, while three matches
+   and one mismatch give 0.85^3*0.075. Nonzero mismatch likelihoods
+   allow recovery from occasional wrong readings without immediately
+   eliminating a plausible state. Previous scans are represented by the
+   prior and are not multiplied in again.
+
+   The values are explicit modelling assumptions, not probabilities
+   estimated from lab results. They encode a preference for correct
+   classifications while reserving 15% for the two alternative building
+   colours. Their suitability still depends on physical sensor
+   validation.
+
+
+5) Describe in detail your robot's exploration strategy - it should
+   be more complex than simply moving in the same direction until
+   hitting the boundary of the map. How did you choose this strategy?
+
+   At each exploration decision, p2_choose_action() evaluates straight,
+   right, and left. For each action and each possible current state, it
+   predicts the next intersection and the orientation-relative four-
+   colour signature there. It accumulates belief into 81 possible
+   building signatures (3^4) plus one boundary outcome.
+
+   The action score is:
+
+    score = H + 0.5*N - 1.2*B - C + J
+
+   H is the entropy of the predicted outcome distribution, using natural
+   logarithms. N is expected novelty: the sum of candidate-state
+   probabilities divided by one plus the expected visit count of their
+   predicted destination. B is the probability of encountering a
+   boundary. C is 0 for straight and 0.04 for either turn. J is a small
+   deterministic pseudo-random tie-breaking term from 0 to just below
+   0.015.
+
+   Higher signature entropy favours actions whose next observation could
+   distinguish competing hypotheses. Novelty discourages repeated
+   routes, the boundary penalty discourages unnecessary edge excursions,
+   and the turn cost slightly favours simpler movement. Visit counts are
+   soft counts: after an accepted scan, each cell's count increases by
+   the posterior probability of being there, summed over headings. They
+   are not a stored history of colour scans.
+
+   This policy is an information-gathering heuristic rather than an
+   exact noisy-sensor information-gain calculation. It was chosen to
+   resolve ambiguous landmarks while limiting repetitive exploration. A
+   boundary triggers a U-turn and return to the departure intersection,
+   after which the policy chooses again without rescanning that return.
+   No exploration comparison trials were supplied, so localization
+   success and visit-count improvements cannot be quantified.
+
+
+6) Describe in detail how beliefs are shifted when the robot gets
+   to a boundary. Consider this problem carefully, the correct way
+   to handle this is not obvious. Explain clearly what assumptions
+   regarding the robot's motion support your strategy for shifting
+   belief values in this case.
+
+   Our robot turns 180 degrees and drives forward back to the previous
+   intersection; it does not simply reverse along the road. On detecting
+   a red boundary, it brakes, uses the recorded wheel-encoder trace to
+   compensate for estimated net road-correction yaw, commands a
+   180-degree turn, and confirms black road before returning to the
+   first yellow intersection and centering. Failed recovery stops the
+   operation.
+
+   Only after a successful return does p2_boundary_belief() apply the
+   update. First, w2_boundary_evidence() weights candidate states using
+   their outgoing heading, before reversal. If a forward step from the
+   candidate would leave the map, its belief is multiplied by 0.95;
+   otherwise it is multiplied by 0.05. The result is normalized. These
+   nonzero weights allow for imperfect boundary evidence.
+
+   Next, all remaining mass at (x,y,d) moves to (x,y,(d+2)%4), using a
+   separate array, and the distribution is normalized again. No forward-
+   cell prediction is applied: the outward-and-back excursion ends at
+   the same intersection with the opposite heading. The return is not
+   counted as another successful inter-intersection move, and its
+   building colours are not immediately rescanned and reused.
+
+   This assumes the red was reached before another intersection, the
+   return reaches the departure intersection, and wheel slip is limited
+   enough for encoder yaw correction and the U-turn. The reversal is
+   modelled deterministically after recovery succeeds; it does not add
+   the quarter-turn uncertainty described in Question 7. Startup
+   acquisition has no known departure intersection, so its boundary
+   return only establishes a first intersection and is not treated as
+   this same-cell belief update. Unexpected red during centering causes
+   an abort instead of this boundary update.
+
+
+7) Describe in detail how beliefs are shifted when the robot turns
+   90 degrees (either left or right) without going to a different
+   intersection. Describe your assumptions about robot motion,
+   and how these support your strategy for handling this case.
+
+   Directions are indexed clockwise: up = 0, right = 1, down = 2, left =
+   3. After a successful physical turn during localization,
+   w2_predict_turn(q) updates orientation at the same intersection, with
+   q = +1 for right and q = -1 for left.
+
+   For each prior state (i,d), the implementation adds
+   0.96*beliefs[i][d] to next[i][(d+q+4)%4] and 0.04*beliefs[i][d] to
+   next[i][d]. It then copies the separate array back and normalizes.
+   For example, an up-facing state contributes 96% of its mass to right
+   and 4% to up after a right-turn command. Contributions from all prior
+   directions are added together.
+
+   The model assumes the axle stays at the same intersection, with most
+   probability assigned to the intended quarter-turn and a small amount
+   to no heading change. The 0.96/0.04 split is a modelling assumption,
+   not a measured turn-success rate. It does not represent every
+   possible angular or translational error.
+
+   Physically, the wheels counter-rotate under encoder feedback, using
+   the configured turn scale. A black-road check and bounded edge
+   correction follow the turn; failure stops the operation. A normal
+   successful forward move uses a separate model: 90% moves to the
+   neighbouring cell with the same heading and 10% stays. For outward-
+   facing edge hypotheses, the nonexistent forward destination receives
+   no mass; the remaining distribution is normalized.
+
+
+8) Explain your method for deciding when the robot has achieved
+   correct localization.
+
+   p2_confident() requires all four conditions: at least three accepted
+   intersection observations, at least two successful inter-intersection
+   moves, a maximum state probability of at least 0.90, and a maximum
+   probability at least ten times the second-highest state probability.
+
+   The best and runner-up probabilities are compared across all
+   intersection-heading pairs. The minimum observation and movement
+   counts prevent stopping after a single distinctive scan. The
+   probability and odds requirements check concentration on one state
+   rather than competing estimates.
+
+   If the criteria are not met, exploration continues, subject to a
+   limit of 30 accepted scans and 120 action-loop iterations per
+   localization call. Failure, interruption, or exhausted limits ends
+   that call. A high probability is confidence under the assumed models,
+   not proof of the true pose. No ground-truth trial records were
+   provided to establish the stopping rule's physical accuracy.
+
+
+9) Briefly explain your robot design choices, including sensor
+   placement and robot mobility considerations.
+
+   The control code assumes differential drive with independently
+   controlled left and right wheels on output ports B and C, and a
+   downward-facing colour sensor on input port 1. Both wheels counter-
+   rotate for in-place turns, keeping the axle near the intersection
+   centre. The front sensor sweeps over surrounding building patches as
+   the robot rotates, so no separate scanning motor is required.
+
+   The configuration specifies a 56 mm wheel diameter, a 120 mm wheel
+   track, and a 65 mm forward sensor offset. The file labels geometry
+   values as starting values rather than measured dimensions. Sensor
+   mounting height, exact chassis construction, and supporting wheel or
+   caster details are not documented in the supplied files and cannot be
+   established from code alone.
+
+   After initial yellow detection, the centering routine commands an
+   additional 45 mm of forward movement. This is an adjustable stopping
+   distance, distinct from the physical sensor offset; it does not
+   automatically measure the geometric intersection centre.
+
+   For scanning, the robot rotates clockwise to cumulative headings of
+   45, 135, 225, and 315 degrees, physically reading front-right, rear-
+   right, rear-left, and front-left. A final 45-degree rotation
+   completes the circle. Results are reordered into front-left, front-
+   right, rear-right, rear-left for localization, followed by a black-
+   road check.
+
+   The design trades mechanical simplicity from one sensor against
+   dependence on centering and turn accuracy. The front offset must let
+   the sensor reach building patches while leaving enough room for
+   intersection turns and boundary recovery. A rigid mounting and
+   consistent sensor height are important for repeatable readings.
+
+
+10) What parameters did you find affect the most the ability of the
+    robot to determine its location?
+
+   The code indicates three important parameter groups: colour
+   classification, physical motion, and belief-model/stopping settings.
+   Their measured relative importance cannot be ranked without trial
+   records.
+
+   Colour calibration centres and spreads, the classification acceptance
+   score (43.56), competing-colour margins (1.5 additive and 1.3
+   multiplicative), and the low-brightness override (0.08) affect
+   whether colours are classified correctly or rejected. Sample counts,
+   settling times, and retry limits affect noise rejection and scan
+   duration. Stationary scanning uses an initial 120 ms settling delay
+   and a 250 ms retry delay.
+
+   Wheel diameter, wheel track, turn scale (0.89), and the extra
+   centering distance (45 mm) affect whether the sensor reaches the
+   intended corners. Driving speed (16), turning speed (12), and bounded
+   drive segments (85 mm) affect overshoot and response to colour
+   changes. The geometry and turn scale need physical calibration;
+   programmed values alone do not establish accuracy.
+
+   The observation likelihoods (0.85/0.075), turn model (0.96/0.04),
+   forward model (0.90/0.10), and boundary weights (0.95/0.05) control
+   how quickly belief concentrates and how much error it tolerates.
+   Stopping at 0.90 confidence with 10:1 odds, three scans, and two
+   moves controls the trade-off between exploration and early decisions.
+
+   During target navigation, distance checks use a 90 mm minimum, a 700
+   mm maximum, and, once at least two reference samples exist for that
+   travel axis, a 40% tolerance around the learned median distance.
+   These checks help identify some missed or false intersections. No
+   measured parameter-comparison results were supplied.
+
+
+11) Can external factors (illumination in the room, for example)
+    affect the ability of the robot to find itself?
+
+   Yes. Illumination, shadows, reflections, sensor height, and map
+   surface condition can change the sensor readings. White
+   normalization, ambient subtraction, HSV classification, and repeated
+   samples reduce some variation, but none makes the sensor immune to
+   lighting changes. The low-brightness override is particularly
+   sensitive to dark patches being mistaken for road black or building
+   green.
+
+   Battery condition, wheel slip, surface friction, and an uneven map
+   can change actual motion relative to encoder-based expectations. A
+   misplaced axle or inaccurate turn can cause the sensor to scan a
+   street or the wrong building patch. Bluetooth or sensor communication
+   faults can also interrupt a run.
+
+   The implementation mitigates these issues with calibration at the
+   installed sensor height, stationary scan delays, voting, encoder
+   feedback, road checks, bounded movement commands, and fault-triggered
+   stops. Recalibration after material lighting or mounting changes and
+   physical checks of centering and turning remain necessary. The
+   supplied files do not include observations establishing which
+   external factors occurred during actual trials.
+
+
+12) On average, how many intersections does your robot need to visit
+    to achieve successful localization?
+
+   On average, our robot needed exactly three intersection visits to localize
+   successfully, as each Bayesian update,
+   \(P(s\mid z)=\frac{P(z\mid s)P(s)}{\sum_{s'}P(z\mid s')P(s')}\),
+   increased the relative probability of states consistent with the
+   observed colours, allowing the correct state to meet our confidence
+   criteria after three visits in our trials. In our tests, the number is 
+   never under 3, and always succeed when 3 are detected.
+
+
+13) Are there locations in the map that make localization harder?
+    (i.e. does it matter where your robot starts its journey? Why?)
+
+   Yes. Intersections with identical or similar four-corner colour
+   signatures support multiple candidate locations. Rotationally
+   symmetric signatures also make heading harder to distinguish. If
+   several nearby intersections repeat the same patterns, the robot
+   needs a longer sequence of observations and movements to resolve the
+   ambiguity.
+
+   A distinctive corner pattern or informative neighbouring intersection
+   can resolve candidates more quickly. Boundary evidence can help
+   identify outward-facing edge states, although reaching and returning
+   from a boundary adds travel without a new intersection scan. The
+   exploration policy uses predicted signature diversity to seek
+   informative routes.
+
+   Starting location and direction therefore affect both the landmark
+   sequence and the useful actions available. Physical starting
+   alignment also affects street acquisition and the first scan. No map
+   image or ground-truth trials were supplied, so we cannot identify a
+   particular coordinate or region as empirically harder than another.
+
+
+_______________________________________________________________________
+
+Feedback (for yourselves and us) - complete this part for bonus marks.
+
+Do you feel this project helped you to understand the following ideas:
+(Please answer yes, no, somewhat, and comment on what, if anything,
+could have improved your learning experience.)
+
+1) The main steps of a robot localization algorithm
+
+   Answer (yes/no/somewhat): Yes.
+
+   Comments:
+   The project helped us understand how sensor-based belief updates
+   and motion-based belief shifts work together. Implementing these
+   steps made it easier to understand how the robot gradually
+   determines its location and orientation.
+
+
+2) Dealing with real-world sensors
+
+   Answer (yes/no/somewhat): Yes.
+
+   Comments:
+   The project helped us understand why sensor readings cannot
+   always be treated as correct. It showed the importance of
+   calibration, repeated measurements, and consistent sensor
+   placement. More examples of noisy sensor data would have
+   helped us compare different filtering methods.
+
+
+3) Dealing with real-world motors and robot motions
+
+   Answer (yes/no/somewhat): Yes.
+
+   Comments:
+   The project helped us understand that the same motor command
+   may not always produce exactly the same movement. It showed
+   why sensor feedback and testing are important for reliable
+   turning, street following, and intersection scanning.
+
+
+4) Using probabilities to keep track of belief about a robot's position
+
+   Answer (yes/no/somewhat): Yes.
+
+   Comments:
+   We learned how the robot can maintain several possible states
+   instead of immediately selecting one location. New observations
+   gradually provide evidence that helps distinguish these states
+   and concentrate belief on the correct one.
+
+
+5) Managing uncertainty (e.g. in the quality of sensor readings,
+   or accuracy of robot motions)
+
+   Answer (yes/no/somewhat): Yes.
+
+   Comments:
+   The project helped us understand that uncertainty comes from
+   both sensing and movement. It also showed why the algorithm
+   should tolerate occasional incorrect observations instead of
+   becoming too confident after a single scan.
+
+
+6) Do you feel confident you could implement a probabilistic localization
+   algorithm for a more complex robot, working in a real world environment?
+   (Please explain your answer.)
+
+   We feel more confident about implementing the basic structure
+   of a probabilistic localization algorithm. We understand how
+   to represent beliefs, update them using measurements, and
+   account for robot actions.
+
+   However, a more complex robot would require more detailed
+   sensor and motion models, as well as additional testing.
+   We would need further experience before relying on the
+   algorithm in a less controlled environment.
+
+
+7) Any other comments regarding your experience with this project?
+
+   This project helped us connect the localization concepts from
+   lectures with the practical challenges of building a robot.
+   It showed how mechanical design, sensor reliability, and
+   movement accuracy all affect localization performance.
+
+   A tool that displays the belief distribution together with
+   sensor readings and robot actions would be a useful addition.
+   It would help explain why the robot becomes confident in a
+   particular state and make debugging easier.

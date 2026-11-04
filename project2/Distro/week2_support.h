@@ -28,8 +28,10 @@
 #ifndef EV3_OFFLINE_TEST
 extern int *socket_id;
 #endif
-/* Latched only by road/drive checks, not by building scans. */
+/* Latched by road/drive checks, not building scans. */
 static int p2_red_seen = 0;
+static double w2_last_red_rgb[3];
+static int w2_last_red_ambient = 0, w2_last_red_valid = 0;
 extern int map[400][4], sx, sy;
 extern double beliefs[400][4];
 
@@ -376,21 +378,51 @@ static int w2_classify(const double rgb[3])
         if (d < best) { second = best; best = d; c = i; }
         else if (d < second) second = d;
     }
-    return best <= 36.0 && second >= best + 1.5 && second >= best * 1.8 ? c : 0;
+    /* Allow 10% more standardized distance for all six colours.
+     * Keep the competing-colour margins unchanged to reject ambiguity. */
+    return best <= 43.56 && second >= best + 1.5 && second >= best * 1.3 ? c : 0;
 }
 
-static int w2_colour(int samples)
+/* Context-specific low-light override. V is relative to calibrated white.
+ * A valid nonzero reading up to 8% of white is road black or scan green.
+ * Calibration and the neutral sensor diagnostic still use w2_classify. */
+#define W2_LOW_VALUE_MAX 0.08
+static int w2_classify_context(const double rgb[3], int building)
+{
+    double hsv[3];
+    int k;
+    for (k = 0; k < 3; ++k)
+        if (!isfinite(rgb[k]) || rgb[k] < 0 || rgb[k] > 1023) return 0;
+    w2_hsv(rgb, hsv);
+    if (!isfinite(hsv[2]) || hsv[2] <= 0.0) return 0;
+    if (hsv[2] <= W2_LOW_VALUE_MAX) return building ? 3 : 1;
+    return w2_classify(rgb);
+}
+
+static int w2_colour_context(int samples, int building)
 {
     int votes[7] = {0}, i, best = 1, c;
     if (samples <= 0) return 0;
     for (i = 0; i < samples && !w2_interrupted; ++i) {
         double rgb[3];
         if (!w2_raw(rgb)) return -1;
-        ++votes[w2_classify(rgb)];
+        c = w2_classify_context(rgb, building);
+        if (!building && c == 5) {
+            memcpy(w2_last_red_rgb, rgb, sizeof(w2_last_red_rgb));
+            w2_last_red_ambient = w2_ambient;
+            w2_last_red_valid = 1;
+        }
+        ++votes[c];
         w2_sleep(15000);
     }
     for (c = 2; c <= 6; ++c) if (votes[c] > votes[best]) best = c;
     return votes[best] > samples / 2 ? best : 0;
+}
+
+/* Existing drive, acquisition and road-recovery callers use road context. */
+static int w2_colour(int samples)
+{
+    return w2_colour_context(samples, 0);
 }
 
 /* Stationary observations: never turn to compensate for an invalid vote.
@@ -402,7 +434,7 @@ static int w2_stationary_colour(int building, const char *label)
         int c;
         w2_sleep(attempt == 0 ? W2_SCAN_SETTLE_US : W2_SCAN_RETRY_US);
         if (w2_interrupted) return -1;
-        c = w2_colour(building ? 9 : 5);
+        c = w2_colour_context(building ? 9 : 5, building);
         fprintf(stderr, "%s attempt %d/%d: %s (%d)\n", label, attempt+1,
                 W2_SCAN_ATTEMPTS, c >= 0 && c <= 6 ? w2_names[c] : "I/O failure", c);
         if (c < 0) return -1;
@@ -445,8 +477,8 @@ static int w2_recovery_colour(void)
  * These replace the old W2_RECOVER_STEP_DEG/MAX_DEG/SETTLE_US settings.
  * The per-street W2_RECOVER_LIMIT still applies. */
 #define W2_ROAD_RECOVERY_SPEED 7
-#define W2_ROAD_RECOVERY_STEP_DEG 5.0
-#define W2_ROAD_RECOVERY_MAX_DEG 40.0
+#define W2_ROAD_RECOVERY_STEP_DEG 10.0
+#define W2_ROAD_RECOVERY_MAX_DEG 90.0
 #define W2_ROAD_RECOVERY_SETTLE_US 250000U
 
 /* Absolute encoder targets keep interrupted probes from accumulating a
@@ -479,7 +511,24 @@ static int w2_recovery_target(double target_l, double target_r)
         if (c == 1 || c == 4 || c == 5) {
             if (!w2_stop()) return -1;
             moving = 0;
-            if (c == 5) { p2_red_seen=1; result = 3; break; }
+            if (c == 5) {
+                /* A moving single-sample red candidate only requests a stop.
+                 * Latch a boundary after two stationary majority batches. */
+                int first, second;
+                w2_sleep(W2_ROAD_RECOVERY_SETTLE_US);
+                first = w2_colour(5);
+                if (first < 0 || w2_interrupted) return -1;
+                w2_sleep(W2_ROAD_RECOVERY_SETTLE_US);
+                second = w2_colour(5);
+                if (second < 0 || w2_interrupted) return -1;
+                fprintf(stderr, "Recovery red confirmation: %d, %d (5=red).\n",
+                        first, second);
+                if (first == 5 && second == 5) {
+                    p2_red_seen=1; result=3; break;
+                }
+                fprintf(stderr, "Transient red rejected; resume bounded probe.\n");
+                continue;
+            }
             w2_sleep(W2_ROAD_RECOVERY_SETTLE_US);
             c = w2_recovery_colour();
             fprintf(stderr, "Recovery stopped observation=%d.\n", c);
@@ -498,12 +547,16 @@ static int w2_recovery_target(double target_l, double target_r)
 /* Context-aware edge correction. Unknown is permitted to trigger a small
  * bounded probe after stationary retries; it is never accepted as road.
  * 1=black, 2=yellow (only when allowed), 0=not found, -1=failure/red.
- * At intersections +/-12 degrees prevents searching for a different street.
+ * Road checks search +/-90 degrees; intersection centering uses +/-30.
+ * All probes retain live colour checks and absolute encoder return targets.
  */
 static int w2_edge_recover(int allow_yellow, const char *label)
 {
     int attempt, c, l0, r0;
     double angle;
+    const int centering = strcmp(label, "Centering") == 0;
+    const double max_angle = centering ? 30.0 : 90.0;
+    const double step_angle = centering ? 5.0 : 10.0;
     if (!w2_stop()) return -1;
     for (attempt=0; attempt<3 && !w2_interrupted; ++attempt) {
         w2_sleep(W2_ROAD_RECOVERY_SETTLE_US);
@@ -514,7 +567,7 @@ static int w2_edge_recover(int allow_yellow, const char *label)
         if (c==2) return 0; /* black-only contexts must not cross yellow */
     }
     if (w2_interrupted || !w2_encoders(&l0,&r0)) return -1;
-    for (angle=3.0; angle<=12.0; angle+=3.0) {
+    for (angle=step_angle; angle<=max_angle; angle+=step_angle) {
         int sign, leg;
         for (sign=1; sign>=-1; sign-=2) {
             double d=sign*angle*W2_TRACK_MM/W2_WHEEL_MM*W2_TURN_SCALE;
@@ -531,12 +584,14 @@ static int w2_edge_recover(int allow_yellow, const char *label)
             }
         }
     }
-    fprintf(stderr,"%s: no confirmed road within +/-12 degrees; stopped.\n",label);
+    fprintf(stderr,"%s: no confirmed road within +/-%.0f degrees; stopped.\n",label,max_angle);
     return 0;
 }
 
 /* Require persistent evidence before steering. Unknown-only observations
  * stop the run rather than inventing a direction from uncertain colour. */
+/* During road recovery, yellow and black both count as a found road.
+ * Normal forward driving still detects yellow intersections separately. */
 static int w2_recover_road(void)
 {
     double angle;
@@ -546,19 +601,22 @@ static int w2_recover_road(void)
         w2_sleep(W2_ROAD_RECOVERY_SETTLE_US);
         c = w2_recovery_colour();
         fprintf(stderr, "Stationary road check %d/3: result=%d.\n", attempt+1,c);
-        if (c == 1) { w2_recovery_trials = 3; return 1; }
-        if (c == 2) return 4;
+        if (c == 1 || c == 2) {
+                    if (c == 2) fprintf(stderr,"Yellow accepted as road during recovery.\n");
+                    w2_recovery_trials = 3; return 1;
+                }
         if (c != 0) return c;
         c = w2_colour(5);
         if (c < 0) return -1;
         if (c == 5) { p2_red_seen=1; return 3; }
-        if (c == 4) return 4;
+        if (c == 4) { w2_recovery_trials = 3; return 1; }
         if (c == 2 || c == 3 || c == 6) ++known_off;
     }
     if (w2_interrupted || known_off < 2) {
         if (w2_interrupted) return -1;
-        c = w2_edge_recover(0, "Uncertain road");
-        return c == 1 ? 1 : p2_red_seen ? 3 : -1;
+        c = w2_edge_recover(1, "Uncertain road");
+        if (c == 1 || c == 2) { w2_recovery_trials = 3; return 1; }
+        return p2_red_seen ? 3 : -1;
     }
     if (!w2_encoders(&l0, &r0)) return -1;
     for (angle = W2_ROAD_RECOVERY_STEP_DEG; angle <= W2_ROAD_RECOVERY_MAX_DEG;
@@ -570,7 +628,10 @@ static int w2_recover_road(void)
             for (leg = 0; leg < 2; ++leg) {
                 c = w2_recovery_target(l0 + (leg ? 0.0 : d),
                                        r0 - (leg ? 0.0 : d));
-                if (c == 1) { w2_recovery_trials = 3; return 1; }
+                if (c == 1 || c == 2) {
+                    if (c == 2) fprintf(stderr,"Yellow accepted as road during recovery.\n");
+                    w2_recovery_trials = 3; return 1;
+                }
                 if (c == 3) {
                     fprintf(stderr, "Red during angled recovery; boundary turn requested.\n");
                     p2_red_seen=1; return 3;
@@ -639,6 +700,7 @@ static int w2_load(void)
     FILE *f = fopen(W2_CAL_FILE, "r");
     char magic[32] = {0};
     int ok, c, k;
+    w2_calibrated = 0;
     if (!f) return 0;
     ok = fscanf(f, "%31s", magic) == 1 && strcmp(magic, "W2_HSV_ONLY_V3") == 0;
     for (k = 0; ok && k < 3; ++k)
@@ -678,7 +740,8 @@ static double w2_median(const double *values, int count)
 static int w2_calibration(void)
 {
     double samples[7][3][40];
-    int c, k, i;
+    int c, k, i, tries;
+    w2_calibrated = 0;
     for (c = 1; c <= 6; ++c) {
         char line[128];
         double warm[3];
@@ -689,11 +752,23 @@ static int w2_calibration(void)
             if (!w2_raw(warm)) return 0;
             w2_sleep(25000);
         }
-        for (i = 0; i < 40; ++i) {
+        /* Ambient-subtracted zero is invalid, even on black. Retry with a
+         * finite bound; never teach the classifier that missing light is road. */
+        for (i = 0, tries = 0; i < 40 && tries < 160; ++tries) {
             double rgb[3];
             if (w2_interrupted || !w2_raw(rgb)) return 0;
-            for (k = 0; k < 3; ++k) samples[c][k][i] = rgb[k];
             w2_sleep(25000);
+            if (!isfinite(rgb[0]) || !isfinite(rgb[1]) || !isfinite(rgb[2]) ||
+                rgb[0] < 0 || rgb[1] < 0 || rgb[2] < 0 ||
+                rgb[0] > 1023 || rgb[1] > 1023 || rgb[2] > 1023 ||
+                rgb[0] + rgb[1] + rgb[2] <= 0) continue;
+            for (k = 0; k < 3; ++k) samples[c][k][i] = rgb[k];
+            ++i;
+        }
+        if (i < 40) {
+            fprintf(stderr, "%s: only %d/40 valid samples in 160 attempts; not saved.\n",
+                    w2_names[c], i);
+            return 0;
         }
         printf("%s RGB median: %.1f %.1f %.1f\n", w2_names[c],
                w2_median(samples[c][0], 40), w2_median(samples[c][1], 40),
@@ -773,8 +848,10 @@ static int w2_calibration(void)
                 fprintf(f, "%.9g %.9g ", w2_centre[c][k], w2_spread[c][k]);
             fprintf(f, "\n");
         }
-        ok = fclose(f) == 0;
+        ok = !ferror(f);
+        if (fclose(f) != 0) ok = 0;
         if (ok) ok = rename(W2_CAL_FILE ".tmp", W2_CAL_FILE) == 0;
+        if (!ok) remove(W2_CAL_FILE ".tmp");
         w2_calibrated = ok;
         return ok;
     }
@@ -789,11 +866,42 @@ static int w2_tone(int c)
     return w2_command(ops, sizeof(ops), 0, NULL, 0);
 }
 
-/* Probe an angular window, returning to origin on unsuccessful probes. */
+/* Startup acquisition covers every heading, unlike local edge correction.
+ * Sweep 0 -> +180 -> 0 -> -180 -> 0, in <=30-degree encoder segments.
+ * Live colour checks stop at a confirmed road before a segment completes. */
 static int w2_acquire(int allow_yellow)
 {
-    int c=w2_edge_recover(allow_yellow, "Road acquisition");
-    return c==1 || (allow_yellow && c==2);
+    const double ends[4] = {180.0, 0.0, -180.0, 0.0};
+    double angle = 0.0;
+    int l0, r0, c, attempt, leg;
+    if (!w2_stop()) return 0;
+    for (attempt=0; attempt<3 && !w2_interrupted; ++attempt) {
+        w2_sleep(W2_ROAD_RECOVERY_SETTLE_US);
+        c=w2_recovery_colour();
+        fprintf(stderr,"Road acquisition stationary %d/3: result=%d.\n",attempt+1,c);
+        if (c<0 || c==3) return 0;
+        if (c==1 || (allow_yellow && c==2)) return 1;
+        if (c==2) return 0;
+    }
+    if (w2_interrupted || !w2_encoders(&l0,&r0)) return 0;
+    for (leg=0; leg<4; ++leg) {
+        while (fabs(angle-ends[leg])>0.1 && !w2_interrupted) {
+            double d;
+            angle += ends[leg]>angle ? 30.0 : -30.0;
+            d=angle*W2_TRACK_MM/W2_WHEEL_MM*W2_TURN_SCALE;
+            fprintf(stderr,"Road acquisition wide sweep: target=%+.0f degrees.\n",angle);
+            c=w2_recovery_target(l0+d,r0-d);
+            if (c<0 || c==3) return 0;
+            if (c==1 || (allow_yellow && c==2)) {
+                w2_recovery_trials=3;
+                return 1;
+            }
+            if (c==2) return 0;
+        }
+    }
+    (void)w2_stop();
+    fprintf(stderr,"Road acquisition: no confirmed road within +/-180 degrees; stopped.\n");
+    return 0;
 }
 
 /* CHANGED (drivecenter fix): Do not attempt many 4-mm stop/start moves
@@ -807,7 +915,7 @@ static int w2_acquire(int allow_yellow)
  * This is an empirically calibrated stopping position, NOT an automatic
  * measurement of the intersection's geometric centre.
  */
-static int w2_centre_intersection(void)
+static int w2_centre_intersection_impl(void)
 {
     const double mm=W2_DRIVECENTER_EXTRA_MM;
     const double degrees=mm*360.0/(3.141592653589793*W2_WHEEL_MM);
@@ -825,7 +933,8 @@ static int w2_centre_intersection(void)
         c=w2_colour(3);
         if(c<0 || c==5) { if(c==5) p2_red_seen=1; break; }
         if(c!=1 && c!=4) {
-            if(++corrections>3 || w2_edge_recover(1,"Centering")<=0) break;
+            corrections=1; /* Remember reduced speed; no correction-count limit. */
+            if(w2_edge_recover(1,"Centering")<=0) break;
         }
         /* Snapshot AFTER rotation: recovery wheel travel must not count
          * toward the experimentally chosen forward distance. */
@@ -847,22 +956,58 @@ static int w2_centre_intersection(void)
         if(!w2_stop() || !w2_encoders(&l,&r)) return 0;
         done+=fmax(0.0,((double)l-l0+(double)r-r0)*0.5);
         if(w2_interrupted || (!paused && !finished)) break;
-        if(paused) {
-            fprintf(stderr,"Centering paused at %.1f/%.1f mm; checking edge.\n",
-                    done*3.141592653589793*W2_WHEEL_MM/360.0,mm);
-            if(++corrections>3 || w2_edge_recover(1,"Centering")<=0) break;
-            /* Continue only the untravelled portion. */
-        }
         if(done>=degrees-3.0) {
             w2_centred=1;
             fprintf(stderr,"Drivecenter finished: forward travel %.1f mm.\n",
                     done*3.141592653589793*W2_WHEEL_MM/360.0);
             return 1;
         }
+        if(paused) {
+            fprintf(stderr,"Centering paused at %.1f/%.1f mm; checking edge.\n",
+                    done*3.141592653589793*W2_WHEEL_MM/360.0,mm);
+            corrections=1; /* Remember reduced speed; no correction-count limit. */
+            if(w2_edge_recover(1,"Centering")<=0) break;
+            /* Continue only the untravelled portion. */
+        }
+
     }
     (void)w2_stop();
-    fprintf(stderr,"Drivecenter stopped: recovery limit, no road, red, I/O or stall.\n");
+    fprintf(stderr,"Drivecenter stopped: no road, red, I/O, timeout or stall.\n");
     return 0;
+}
+
+/* Used by full navigation as well as the standalone centering command.
+ * Unexpected red after yellow is a controlled abort, not boundary evidence.
+ * The shared cancellation flag blocks caller retries and trace-unwind motion. */
+static int w2_centre_intersection(void)
+{
+    int ok;
+    if (p2_red_seen) {
+        (void)w2_stop();
+        w2_centred = 0;
+        w2_interrupted = 1;
+        p2_red_seen = 0;
+        fprintf(stderr, "Centering entered with pending red; navigation stopped.\n");
+        return 0;
+    }
+    w2_last_red_valid = 0;
+    ok = w2_centre_intersection_impl();
+    if (p2_red_seen) {
+        (void)w2_stop();
+        w2_centred = 0;
+        w2_interrupted = 1;
+        p2_red_seen = 0;
+        fprintf(stderr, "Unexpected red during intersection centering: navigation stopped; boundary U-turn suppressed.\n");
+        if (w2_last_red_valid) {
+            double hsv[3];
+            w2_hsv(w2_last_red_rgb, hsv);
+            fprintf(stderr, "Last red-classified sample: RGB=%.0f,%.0f,%.0f A=%d HSV=%.1f,%.3f,%.3f\n",
+                    w2_last_red_rgb[0], w2_last_red_rgb[1], w2_last_red_rgb[2],
+                    w2_last_red_ambient, hsv[0], hsv[1], hsv[2]);
+        }
+        return 0;
+    }
+    return ok;
 }
 
 static int w2_normalize(void)
