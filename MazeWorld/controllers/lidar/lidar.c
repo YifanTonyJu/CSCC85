@@ -145,6 +145,9 @@ void particle_resample(float *part, float *bel, int n)
     while (parent < n - 1 && target >= cumulative)
       cumulative += bel[++parent];
     memcpy(next + 3*i, part + 3*parent, 3 * sizeof(*next));
+    // Spread offspring in both map axes so a nearby pose can fit the next scan.
+    next[3*i]     += R_NOISE * (drand48() - 0.5);
+    next[3*i + 1] += R_NOISE * (drand48() - 0.5);
   }
   memcpy(part, next, (size_t)n * 3 * sizeof(*part));
   free(next);
@@ -212,18 +215,33 @@ float particle_fitness(float *parts, int i, float *gt, const float *lid, int gt_
   if (valid == 0)
     return 1.0f;
 
+  // Extend the circular scan once so the inner loop reads contiguous rays.
+  float circular_gt[gt_samples + lid_samples - 1];
+  memcpy(circular_gt, gt, gt_samples * sizeof(*gt));
+  for (int j = 0; j < lid_samples - 1; ++j)
+    circular_gt[gt_samples + j] = gt[j % gt_samples];
+
+  int used_ray[valid];
+  int count = 0;
+  for (int j = 0; j < lid_samples; ++j)
+    if (measured[j] >= 0.0)
+      used_ray[count++] = j;
+
   double best_error = INFINITY;
   int best_start = 0;
   for (int start = 0; start < gt_samples; ++start) {
     double error = 0.0;
-    int ray = start;
-    for (int j = 0; j < lid_samples; ++j) {
-      if (measured[j] >= 0.0) {
-        double delta = measured[j] - gt[ray];
+    if (valid == lid_samples) {
+      for (int j = 0; j < lid_samples; ++j) {
+        double delta = measured[j] - circular_gt[start + j];
         error += delta * delta;
       }
-      if (++ray == gt_samples)
-        ray = 0;
+    } else {
+      for (int k = 0; k < valid; ++k) {
+        int j = used_ray[k];
+        double delta = measured[j] - circular_gt[start + j];
+        error += delta * delta;
+      }
     }
     if (error < best_error) {
       best_error = error;
