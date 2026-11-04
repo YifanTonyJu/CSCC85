@@ -126,6 +126,28 @@ void particle_resample(float *part, float *bel, int n)
   // memory leaks because this function will be called lots of times, it will
   // eat up your memory if you're not careful.
   
+  float *next = malloc((size_t)n * 3 * sizeof(*next));
+  if (next == NULL) {
+    fprintf(stderr, "Could not allocate resampling buffer.\n");
+    return;
+  }
+
+  // One random offset spaces n draws evenly along the cumulative weights.
+  double total = 0.0;
+  for (int i = 0; i < n; ++i)
+    total += bel[i];
+  double step = total / n;
+  double offset = drand48() * step;
+  int parent = 0;
+  double cumulative = bel[0];
+  for (int i = 0; i < n; ++i) {
+    double target = offset + i * step;
+    while (parent < n - 1 && target >= cumulative)
+      cumulative += bel[++parent];
+    memcpy(next + 3*i, part + 3*parent, 3 * sizeof(*next));
+  }
+  memcpy(part, next, (size_t)n * 3 * sizeof(*part));
+  free(next);
   return;  
 }
 
@@ -175,7 +197,45 @@ float particle_fitness(float *parts, int i, float *gt, const float *lid, int gt_
   // TO DO: Implement this function to compute and return the belief
   //        value (fitness value) for a particle. 
   
- return 1.0;         // Return the likelihood
+  // particle_GT stops tracing at floor width / 2.5 in this world.
+  const double map_limit = 7.7 / 2.5;
+  double measured[lid_samples];
+  int valid = 0;
+  for (int j = 0; j < lid_samples; ++j) {
+    measured[j] = -1.0;
+    if (lid[j] >= 0.0f) {
+      // Positive infinity means no hit. Compare both scans at map range.
+      measured[j] = fmin(lid[j], map_limit);
+      ++valid;
+    }
+  }
+  if (valid == 0)
+    return 1.0f;
+
+  double best_error = INFINITY;
+  int best_start = 0;
+  for (int start = 0; start < gt_samples; ++start) {
+    double error = 0.0;
+    int ray = start;
+    for (int j = 0; j < lid_samples; ++j) {
+      if (measured[j] >= 0.0) {
+        double delta = measured[j] - gt[ray];
+        error += delta * delta;
+      }
+      if (++ray == gt_samples)
+        ray = 0;
+    }
+    if (error < best_error) {
+      best_error = error;
+      best_start = start;
+    }
+  }
+
+  // The central ray points forward. Motion uses zero at +X, clockwise.
+  double center = best_start + (lid_samples - 1) / 2.0;
+  parts[3*i + 2] = (float)(center * 2.0 * PI / gt_samples - PI / 2.0);
+  // Average the Gaussian log scores before exponentiating to avoid underflow.
+  return (float)exp(-best_error / (2.0 * noise * noise * valid));         // Return the likelihood
   
 }
 
