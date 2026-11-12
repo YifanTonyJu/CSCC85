@@ -46,17 +46,75 @@
 #define MARKER_TO_BAR_CM 15.0
 #define BALL_RADIUS_CM 3.3
 #define APPROACH_GAP_CM 3.0
-#define APPROACH_POWER 15
+#define APPROACH_POWER 22
+#define APPROACH_NEAR_POWER 15
+#define APPROACH_READY_EXTRA_CM 1.5
+#define APPROACH_MIN_GAP_CM 1.5
 
 // State 106 trial settings: milliseconds, motor power in [0,100].
-#define SHOT_LINE_TOLERANCE_DEG 5.0
+#define SHOT_LINE_TOLERANCE_DEG 8.0
 #define SHOT_LEFT_POWER 77
 #define SHOT_RIGHT_POWER 100
 #define SHOT_RAMP_UP_MS 150
 #define SHOT_RUN_MS 1000
 #define SHOT_RAMP_DOWN_MS 150
 
+// Faster penalty profile. Tune these on the actual calibrated field.
+#define TARGET_TURN_POWER 18
+#define TARGET_HEADING_TOLERANCE_DEG 12.0
+#define DRIVE_REALIGN_DEG 24.0
+#define TARGET_ARRIVAL_CM 3.0
+#define DRIVE_SLOW_DISTANCE_CM 10.0
+#define DRIVE_FAST_POWER 45
+#define DRIVE_SLOW_POWER 20
+#define SHOT_ALIGN_POWER 16
+#define BALL_ALIGN_TOLERANCE_DEG 6.0
+// Hysteresis: leave alignment within 6 deg; return only above 9 deg.
+#define BALL_REALIGN_DEG 9.0
+#define CONFIRM_FRAMES 2
+#define ARRIVAL_SETTLE_SEC 0.20
+#define ALIGN_INITIAL_SETTLE_SEC 0.20
+#define ALIGN_PULSE_SETTLE_SEC 0.25
+#define APPROACH_SETTLE_SEC 0.20
+
+/* Mode 2 uses the same faster tolerance profile as Mode 1 above.
+ * Run: ./src/roboSoccer /dev/video0 1 2 (red uniform, chase mode).
+ * 201 plan -> 202 turn -> 203 drive -> 204 align -> 205 approach
+ * -> 206 bounded push -> 207 observe -> 201 repeat.
+ * 290 brakes until usable tracking/clearance returns; 299 requires AI reset.
+ * No safe route: remain stopped in 201. A ball against the border may be
+ * unreachable without moving the body outside the permitted field margin.
+ *
+ * Mode 2: dimensions are provisional; measure the actual robot before use.
+ * Radius encloses the body around the tracked marker, for every heading.
+ * MAX_SPEED is an upper bound at all chase powers, not a target speed.
+ */
+#define CHASE_BODY_RADIUS_CM 18.0
+#define CHASE_CLEARANCE_CM 2.0
+#define CHASE_OPP_RADIUS_CM 18.0
+#define CHASE_MAX_SPEED_CM_S 60.0
+#define CHASE_STOP_MARGIN_CM 3.0
+#define CHASE_REPLAN_CM 4.0
+#define CHASE_PUSH_MS 220
+#define CHASE_PUSH_LEFT_POWER 38
+#define CHASE_PUSH_RIGHT_POWER 50
+#define CHASE_COOLDOWN_SEC 0.45
+#define CHASE_PLAN_TIMEOUT_SEC 45.0
+#define CHASE_ROUTE_MAX 20
+
+struct ChaseData {
+ double rx,ry,bx,by,hx,hy,ox,oy;
+ int opponent;
+ double now,entered,plan_started,pulse_until,settle_until,cooldown_until;
+ int pulse_active,frames,valid_frames,resume_state;
+ double planned_bx,planned_by,kick_x,kick_y;
+ double route_x[CHASE_ROUTE_MAX],route_y[CHASE_ROUTE_MAX];
+ int route_count,route_index;
+ double last_bx,last_by,last_seen,ball_vx,ball_vy;
+};
+
 struct AI_data{
+    struct ChaseData chase;
 	// This data structure is used to hold all data relevant to the state of the AI.
 	// This includes, of course, the current state, as well as the status of
 	// our own bot, the opponent (if present), and the ball (if present).
@@ -196,5 +254,15 @@ int align_shot(struct RoboAI *ai);
 int check_shot_line(struct RoboAI *ai, const char *stage);
 int approach_ball(struct RoboAI *ai);
 int execute_shot(struct RoboAI *ai);
+
+void reset_chase(struct RoboAI *ai);
+void run_chase(struct RoboAI *ai);
+int plan_chase_kick(struct RoboAI *ai);
+int turn_to_waypoint(struct RoboAI *ai);
+int drive_to_waypoint(struct RoboAI *ai);
+int align_to_ball(struct RoboAI *ai);
+int approach_for_kick(struct RoboAI *ai);
+int execute_safe_push(struct RoboAI *ai);
+int observe_ball_motion(struct RoboAI *ai);
 
 #endif
