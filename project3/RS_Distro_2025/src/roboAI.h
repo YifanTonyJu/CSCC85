@@ -27,14 +27,34 @@
 #include <stdlib.h>
 
 // Change this to match the ports your bots motors are connected to
-#define LEFT_MOTOR MOTOR_D
-#define RIGHT_MOTOR MOTOR_A
+#define LEFT_MOTOR MOTOR_B
+#define RIGHT_MOTOR MOTOR_C
 
 #define AI_SOCCER 0 	// Play soccer!
 #define AI_PENALTY 1    // Go score some goals!
 #define AI_CHASE 2 	    // Kick the ball around and chase it!
 
 #define NOISE_VAR 5.0                   // Minimum amount of displacement considered NOT noise (in pixels).
+
+// Provisional measured-field configuration: x is goal-to-goal, y is width.
+// Update these values after measuring the calibrated field rectangle.
+#define FIELD_LENGTH_CM 111.76
+#define FIELD_WIDTH_CM 71.12
+#define SHOT_DISTANCE_CM 30.0
+
+// State 105: measured marker-to-crossbar offset; provisional tennis-ball radius.
+#define MARKER_TO_BAR_CM 15.0
+#define BALL_RADIUS_CM 3.3
+#define APPROACH_GAP_CM 3.0
+#define APPROACH_POWER 15
+
+// State 106 trial settings: milliseconds, motor power in [0,100].
+#define SHOT_LINE_TOLERANCE_DEG 5.0
+#define SHOT_LEFT_POWER 77
+#define SHOT_RIGHT_POWER 100
+#define SHOT_RAMP_UP_MS 150
+#define SHOT_RUN_MS 1000
+#define SHOT_RAMP_DOWN_MS 150
 
 struct AI_data{
 	// This data structure is used to hold all data relevant to the state of the AI.
@@ -54,6 +74,23 @@ struct AI_data{
     int botCol;		// Own bot's colour. 0 - green, 1 - red
 
 	int state;		// Current AI state
+
+    // Shot point is the target for our tracked marker centre, in unwarped pixels.
+    double shot_point_x, shot_point_y;
+    double turn_heading_x, turn_heading_y;
+    double turn_started_at;
+    int turn_aligned_frames, turn_fault;
+    int shot_turn_phase; // 0: observe, 1: short turn, 2: brake and settle
+    double shot_phase_until;
+    double drive_started_at;
+    int drive_fault;
+    double arrival_until;
+    int arrival_frames;
+    int shot_point_valid; // Written by choose_shot_point() before state 102.
+    int approach_phase, approach_frames, approach_fault;
+    double approach_until;
+    int shot_started, shot_fault;
+    double shot_until; // Monotonic deadline for the state 106 push.
 
 	// Object ID status for self, opponent, and ball. Just boolean 
         // values indicating whether blobs have been found for each of these
@@ -150,5 +187,14 @@ struct displayList *clearDP(struct displayList *head);
    Add headers for your own functions implementing the bot's soccer
    playing functionality below.
 *****************************************************************************/
+
+// Returns 1 when a usable shot point has been stored, otherwise 0.
+int choose_shot_point(struct RoboAI *ai);
+int turn_to_shot_point(struct RoboAI *ai);
+int drive_to_shot_point(struct RoboAI *ai);
+int align_shot(struct RoboAI *ai);
+int check_shot_line(struct RoboAI *ai, const char *stage);
+int approach_ball(struct RoboAI *ai);
+int execute_shot(struct RoboAI *ai);
 
 #endif

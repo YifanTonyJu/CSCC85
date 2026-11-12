@@ -28,6 +28,8 @@
   EV3 Version 2.0 - Updated Jul. 2022 - F. Estrada
 ***************************************************************************/
 
+#include <math.h>
+#include <time.h>
 #include "roboAI.h"			// <--- Look at this header file!
 extern int sx;              // Get access to the image size from the imageCapture module
 extern int sy;
@@ -713,7 +715,7 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
   if ((ai->st.state%100)!=0)	  // The id_bot() routine will change the AI state to initial state + 1
   {				                 // if robot identification is successful.
       
-   if (ai->st.self->cx>=512) ai->st.side=1; else ai->st.side=0;         // This sets the side the bot thinks as its own side 0->left, 1->right
+   if (ai->st.self->cx>=sx/2.0) ai->st.side=1; else ai->st.side=0;         // This sets the side the bot thinks as its own side 0->left, 1->right
    BT_all_stop(0);
    
    fprintf(stderr,"Self-ID complete. Current position: (%f,%f), current heading: [%f, %f], blob direction=[%f, %f], AI state=%d\n",ai->st.self->cx,ai->st.self->cy,ai->st.smx,ai->st.smy,ai->st.sdx,ai->st.sdy,ai->st.state);
@@ -774,7 +776,84 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
    the bot is supposed to be doing.
   *****************************************************************************/
 //  fprintf(stderr,"Just trackin'!\n");	// bot, opponent, and ball.
-//  track_agents(ai,blobs);		// Currently, does nothing but endlessly track
+  track_agents(ai,blobs); // Refresh detections once per camera frame.
+  switch (ai->st.state)
+  {
+   case 101:
+    BT_all_stop(0);
+    if (choose_shot_point(ai))
+    {
+     ai->st.turn_heading_x=old_dx;
+     ai->st.turn_heading_y=old_dy;
+     ai->st.turn_started_at=0;
+     ai->st.turn_aligned_frames=0;
+     ai->st.turn_fault=0;
+     ai->st.drive_started_at=0;
+     ai->st.drive_fault=0;
+     ai->st.arrival_until=0;
+     ai->st.arrival_frames=0;
+     ai->st.state=102;
+    }
+    break;
+   case 102:
+    if (turn_to_shot_point(ai)==1) ai->st.state=103;
+    break;
+   case 103:
+   {
+    const int result=drive_to_shot_point(ai);
+    if (result==1)
+    {
+     ai->st.turn_started_at=0;
+     ai->st.turn_aligned_frames=0;
+     ai->st.turn_fault=0;
+     ai->st.state=104;
+    }
+    else if (result==2)
+    {
+     ai->st.turn_started_at=0;
+     ai->st.turn_aligned_frames=0;
+     ai->st.turn_fault=0;
+     ai->st.state=102;
+    }
+    break;
+   }
+   case 104:
+    if (align_shot(ai)==1)
+    {
+     ai->st.approach_phase=0;
+     ai->st.approach_frames=0;
+     ai->st.approach_fault=0;
+     ai->st.approach_until=0;
+     ai->st.state=105;
+    }
+    break;
+   case 105:
+   {
+    const int result=approach_ball(ai);
+    if (result==1)
+    {
+     ai->st.shot_started=0;
+     ai->st.shot_fault=0;
+     ai->st.shot_until=0;
+     ai->st.state=106;
+    }
+    else if (result==2)
+    {
+     ai->st.turn_started_at=0;
+     ai->st.turn_aligned_frames=0;
+     ai->st.turn_fault=0;
+     ai->st.state=104;
+    }
+    break;
+   }
+   case 106:
+    if (execute_shot(ai)==1) ai->st.state=107;
+    break;
+   case 107:
+    // Result assessment is the next implementation step. Do not retry yet.
+    BT_all_stop(1);
+    break;
+  }
  }
 
 }
@@ -794,3 +873,483 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
 **********************************************************************************/
 
 
+
+/* Compare robot-to-ball with ball-to-opponent-goal in physical coordinates.
+ * This checks position on the shooting line, independently of marker heading.
+ * Return 1 within tolerance, 0 misaligned, -1 unavailable geometry.
+ */
+int check_shot_line(struct RoboAI *ai, const char *stage)
+{
+ if (!ai || !ai->st.selfID || !ai->st.ballID || !ai->st.self ||
+     !ai->st.ball || sx<=2 || sy<=2 || (ai->st.side!=0 && ai->st.side!=1)) return -1;
+ const double kx=FIELD_LENGTH_CM/(sx-2.0), ky=FIELD_WIDTH_CM/(sy-2.0);
+ const double bx=(ai->st.ball->cx-1)*kx, by=(ai->st.ball->cy-1)*ky;
+ const double rx=(ai->st.self->cx-1)*kx, ry=(ai->st.self->cy-1)*ky;
+ const double ux=bx-rx, uy=by-ry;
+ const double vx=(ai->st.side==0 ? FIELD_LENGTH_CM : 0)-bx;
+ const double vy=FIELD_WIDTH_CM/2.0-by;
+ const double a=hypot(ux,uy), b=hypot(vx,vy);
+ if (!isfinite(a) || !isfinite(b) || a<1e-6 || b<1e-6) return -1;
+ const double error=atan2(ux*vy-uy*vx,ux*vx+uy*vy)*180.0/3.141592653589793;
+ const double offset=fabs(ux*vy-uy*vx)/b;
+ fprintf(stderr,"Shot line [%s]: angle %.2f deg, lateral offset %.2f cm.\n",stage,error,offset);
+ return fabs(error)<=SHOT_LINE_TOLERANCE_DEG ? 1 : 0;
+}
+
+/* State 101: choose a point SHOT_DISTANCE_CM behind the ball, away from goal centre.
+ * Requires the field corners to have been calibrated. getH() maps those
+ * corners to (1,1)..(sx-1,sy-1), so the physical spans are sx-2 and sy-2.
+ * Normalize in centimetres, not pixels: the two image scales can differ.
+ * This selects a destination only; it does not plan an obstacle-free route.
+ */
+int choose_shot_point(struct RoboAI *ai)
+{
+ if (ai==NULL) return 0;
+ ai->st.shot_point_valid=0;
+ ai->DPhead=clearDP(ai->DPhead);
+ if (!ai->st.selfID || ai->st.self==NULL ||
+     !ai->st.ballID || ai->st.ball==NULL || sx<=2 || sy<=2 ||
+     (ai->st.side!=0 && ai->st.side!=1)) return 0;
+
+ const double cm_per_x=FIELD_LENGTH_CM/(sx-2.0);
+ const double cm_per_y=FIELD_WIDTH_CM/(sy-2.0);
+ const double ball_x=(ai->st.ball->cx-1.0)*cm_per_x;
+ const double ball_y=(ai->st.ball->cy-1.0)*cm_per_y;
+ const double goal_x=(ai->st.side==0) ? FIELD_LENGTH_CM : 0.0;
+ const double goal_y=FIELD_WIDTH_CM/2.0;
+ const double dx=goal_x-ball_x;
+ const double dy=goal_y-ball_y;
+ const double distance=hypot(dx,dy);
+ if (!isfinite(distance) || distance<1e-6 ||
+     ball_x<0 || ball_x>FIELD_LENGTH_CM ||
+     ball_y<0 || ball_y>FIELD_WIDTH_CM) return 0;
+
+ const double target_x=ball_x-SHOT_DISTANCE_CM*dx/distance;
+ const double target_y=ball_y-SHOT_DISTANCE_CM*dy/distance;
+ // Do not silently move an out-of-field target: that would change shot alignment.
+ // Robot-body clearance and route checks belong to the later movement step.
+ if (target_x<0 || target_x>FIELD_LENGTH_CM ||
+     target_y<0 || target_y>FIELD_WIDTH_CM) return 0;
+
+ ai->st.shot_point_x=1.0+target_x/cm_per_x;
+ ai->st.shot_point_y=1.0+target_y/cm_per_y;
+ ai->st.shot_point_valid=1;
+ ai->DPhead=addCross(ai->DPhead,(int)lround(ai->st.shot_point_x),
+                    (int)lround(ai->st.shot_point_y),12,255,255,255);
+ fprintf(stderr,"Shot point: (%.1f, %.1f) pixels; %.1f cm behind ball\n",
+         ai->st.shot_point_x,ai->st.shot_point_y,SHOT_DISTANCE_CM);
+ return 1;
+}
+
+/* State 102: turn in place toward the selected point, once per camera frame.
+ * Image y increases downward, so positive signed error means clockwise.
+ * Resolve the marker axis's 180-degree ambiguity using the previous heading,
+ * initially supplied by the teacher's self-ID routine. This assumes a fixed
+ * elongated marker and less than 90 degrees of rotation between frames.
+ * Return 1 after three aligned frames, 0 while turning, -1 on a latched fault.
+ * Reset the AI ('r') after a fault; do not resume with an uncertain heading.
+ */
+int turn_to_shot_point(struct RoboAI *ai)
+{
+ if (ai==NULL) { BT_all_stop(0); return -1; }
+ if (ai->st.turn_fault) { BT_all_stop(0); return -1; }
+ struct timespec now;
+ if (clock_gettime(CLOCK_MONOTONIC,&now)!=0)
+ {
+  ai->st.turn_fault=1;
+  BT_all_stop(0);
+  return -1;
+ }
+ const double seconds=now.tv_sec+now.tv_nsec/1e9;
+ if (ai->st.turn_started_at==0) ai->st.turn_started_at=seconds;
+ if (!ai->st.shot_point_valid || !ai->st.selfID || ai->st.self==NULL ||
+     sx<=2 || sy<=2 || seconds-ai->st.turn_started_at>8.0)
+ {
+  fprintf(stderr,"Turn stopped: missing detection/target or 8-second timeout. Reset AI to retry.\n");
+  ai->st.turn_fault=1;
+  BT_all_stop(0);
+  return -1;
+ }
+ double hx=ai->st.sdx, hy=ai->st.sdy;
+ const double previous_length=hypot(ai->st.turn_heading_x,ai->st.turn_heading_y);
+ const double heading_length=hypot(hx,hy);
+ const double scale_x=FIELD_LENGTH_CM/(sx-2.0);
+ const double scale_y=FIELD_WIDTH_CM/(sy-2.0);
+ const double tx=(ai->st.shot_point_x-ai->st.self->cx)*scale_x;
+ const double ty=(ai->st.shot_point_y-ai->st.self->cy)*scale_y;
+ const double target_distance=hypot(tx,ty);
+ if (!isfinite(heading_length) || heading_length<1e-6 ||
+     !isfinite(previous_length) || previous_length<1e-6 ||
+     !isfinite(target_distance) || target_distance<1e-6)
+ {
+  ai->st.turn_fault=1;
+  BT_all_stop(0);
+  fprintf(stderr,"Turn stopped: direction cannot be determined. Reset AI to retry.\n");
+  return -1;
+ }
+ if (hx*ai->st.turn_heading_x+hy*ai->st.turn_heading_y<0)
+ { hx=-hx; hy=-hy; }
+ ai->st.turn_heading_x=hx;
+ ai->st.turn_heading_y=hy;
+ // Compare both directions in physical coordinates, not stretched pixels.
+ hx*=scale_x;
+ hy*=scale_y;
+ const double error=atan2(hx*ty-hy*tx,hx*tx+hy*ty);
+ if (fabs(error)<=8.0*3.141592653589793/180.0)
+ {
+  BT_all_stop(0);
+  ai->st.turn_aligned_frames++;
+  if (ai->st.turn_aligned_frames>=3)
+  {
+   fprintf(stderr,"Turn aligned: three frames within 8 degrees. Entering state 103.\n");
+   return 1;
+  }
+  return 0;
+ }
+ ai->st.turn_aligned_frames=0;
+ const int power=(error>0) ? 12 : -12;
+ if (BT_turn(LEFT_MOTOR,power,RIGHT_MOTOR,-power)!=0)
+ {
+  ai->st.turn_fault=1;
+  BT_all_stop(0);
+  fprintf(stderr,"Turn stopped: motor command failed. Reset AI to retry.\n");
+  return -1;
+ }
+ return 0;
+}
+
+/* State 103: move the tracked marker centre toward the selected shot point.
+ * Called once per camera frame. Distances are measured in physical cm.
+ * Return 0 while driving, 1 on arrival, 2 to re-align in 102, -1 on a
+ * latched fault. Stop before every transition. Preserve heading continuity
+ * when returning to 102; do not reuse the initial self-ID heading.
+ * The 20-second limit spans re-alignment retries and is checked per frame.
+ */
+int drive_to_shot_point(struct RoboAI *ai)
+{
+ if (ai==NULL) { BT_all_stop(0); return -1; }
+ if (ai->st.drive_fault) { BT_all_stop(0); return -1; }
+ struct timespec now;
+ if (clock_gettime(CLOCK_MONOTONIC,&now)!=0)
+ {
+  ai->st.drive_fault=1;
+  BT_all_stop(0);
+  return -1;
+ }
+ const double seconds=now.tv_sec+now.tv_nsec/1e9;
+ if (ai->st.drive_started_at==0) ai->st.drive_started_at=seconds;
+ if (!ai->st.shot_point_valid || !ai->st.selfID || ai->st.self==NULL ||
+     sx<=2 || sy<=2 || seconds-ai->st.drive_started_at>20.0)
+ {
+  ai->st.drive_fault=1;
+  BT_all_stop(0);
+  fprintf(stderr,"Drive stopped: missing detection/target or 20-second timeout. Reset AI to retry.\n");
+  return -1;
+ }
+ const double scale_x=FIELD_LENGTH_CM/(sx-2.0);
+ const double scale_y=FIELD_WIDTH_CM/(sy-2.0);
+ const double tx=(ai->st.shot_point_x-ai->st.self->cx)*scale_x;
+ const double ty=(ai->st.shot_point_y-ai->st.self->cy)*scale_y;
+ const double distance=hypot(tx,ty);
+ double hx=ai->st.sdx, hy=ai->st.sdy;
+ const double heading_length=hypot(hx,hy);
+ const double previous_length=hypot(ai->st.turn_heading_x,ai->st.turn_heading_y);
+ if (!isfinite(distance) || !isfinite(heading_length) || heading_length<1e-6 ||
+     !isfinite(previous_length) || previous_length<1e-6)
+ {
+  ai->st.drive_fault=1;
+  BT_all_stop(0);
+  fprintf(stderr,"Drive stopped: position or heading cannot be determined. Reset AI to retry.\n");
+  return -1;
+ }
+ if (hx*ai->st.turn_heading_x+hy*ai->st.turn_heading_y<0)
+ { hx=-hx; hy=-hy; }
+ ai->st.turn_heading_x=hx;
+ ai->st.turn_heading_y=hy;
+ // Arrival takes priority: at the target there is no useful target direction.
+ if (distance<=1.5)
+ {
+  BT_all_stop(1);
+  if (ai->st.arrival_until==0) { ai->st.arrival_until=seconds+0.4; return 0; }
+  if (seconds<ai->st.arrival_until) return 0;
+  if (check_shot_line(ai,"103 arrival")!=1)
+  {
+   ai->st.drive_fault=1;
+   fprintf(stderr,"State 103 stopped: robot, ball and goal not aligned or tracking unavailable. Reset AI to reposition.\n");
+   return -1;
+  }
+  if (++ai->st.arrival_frames<3) return 0;
+  fprintf(stderr,"Shot point reached: %.2f cm away. Entering state 104 for shot alignment.\n",distance);
+  return 1;
+ }
+ ai->st.arrival_until=0;
+ ai->st.arrival_frames=0;
+ hx*=scale_x;
+ hy*=scale_y;
+ const double error=atan2(hx*ty-hy*tx,hx*tx+hy*ty);
+ if (fabs(error)>18.0*3.141592653589793/180.0)
+ {
+  BT_all_stop(0);
+  fprintf(stderr,"Drive paused: heading error %.1f degrees; return to state 102.\n",error*180.0/3.141592653589793);
+  return 2;
+ }
+ const int power=(distance<=10.0) ? 15 : 30;
+ if (BT_drive(LEFT_MOTOR,RIGHT_MOTOR,power)!=0)
+ {
+  ai->st.drive_fault=1;
+  BT_all_stop(0);
+  fprintf(stderr,"Drive stopped: motor command failed. Reset AI to retry.\n");
+  return -1;
+ }
+ return 0;
+}
+
+/* State 104: settle, then rotate in place toward the current ball position.
+ * State 101 places the robot behind the ball relative to goal centre.
+ * Preserve the heading from 103; never reuse the initial self-ID heading.
+ * Use power 12, EV3-timed 100 ms pulses, 3-degree tolerance,
+ * and three-frame confirmation without a total timeout. Return 1 aligned, 0 turning,
+ * or -1 on a latched fault. No forward motion or shooting in this function.
+ */
+int align_shot(struct RoboAI *ai)
+{
+ if (ai==NULL) { BT_all_stop(1); return -1; }
+ if (ai->st.turn_fault) { BT_all_stop(1); return -1; }
+ struct timespec now;
+ if (clock_gettime(CLOCK_MONOTONIC,&now)!=0)
+ {
+  ai->st.turn_fault=1;
+  BT_all_stop(1);
+  return -1;
+ }
+ const double seconds=now.tv_sec+now.tv_nsec/1e9;
+ if (ai->st.turn_started_at==0)
+ {
+  ai->st.turn_started_at=seconds;
+  ai->st.shot_turn_phase=0;
+  ai->st.shot_phase_until=0;
+ }
+ if (!ai->st.ballID || ai->st.ball==NULL ||
+     (ai->st.side!=0 && ai->st.side!=1) || !ai->st.selfID || ai->st.self==NULL ||
+     sx<=2 || sy<=2)
+ {
+  fprintf(stderr,"Shot alignment stopped: robot/ball detection or field data missing. Reset AI to retry.\n");
+  ai->st.turn_fault=1;
+  BT_all_stop(1);
+  return -1;
+ }
+ const double elapsed=seconds-ai->st.turn_started_at;
+ // Let the drive stop before making a new heading decision.
+ if (elapsed<0.4)
+ {
+  BT_all_stop(1);
+  ai->st.turn_aligned_frames=0;
+  return 0;
+ }
+ // EV3 ends each powered pulse itself; brake and allow settling before measuring.
+ if (ai->st.shot_turn_phase==1)
+ {
+  if (seconds<ai->st.shot_phase_until) return 0;
+  BT_all_stop(1);
+  ai->st.shot_turn_phase=2;
+  ai->st.shot_phase_until=seconds+0.6;
+  return 0;
+ }
+ if (ai->st.shot_turn_phase==2)
+ {
+  BT_all_stop(1);
+  if (seconds<ai->st.shot_phase_until) return 0;
+  ai->st.shot_turn_phase=0;
+ }
+ double hx=ai->st.sdx, hy=ai->st.sdy;
+ const double previous_length=hypot(ai->st.turn_heading_x,ai->st.turn_heading_y);
+ const double heading_length=hypot(hx,hy);
+ const double scale_x=FIELD_LENGTH_CM/(sx-2.0);
+ const double scale_y=FIELD_WIDTH_CM/(sy-2.0);
+ const double goal_x=(ai->st.side==0) ? sx-1.0 : 1.0;
+ const double tx=(ai->st.ball->cx-ai->st.self->cx)*scale_x;
+ const double ty=(ai->st.ball->cy-ai->st.self->cy)*scale_y;
+ const double target_distance=hypot(tx,ty);
+ if (!isfinite(heading_length) || heading_length<1e-6 ||
+     !isfinite(previous_length) || previous_length<1e-6 ||
+     !isfinite(target_distance) || target_distance<1e-6)
+ {
+  ai->st.turn_fault=1;
+  BT_all_stop(1);
+  fprintf(stderr,"Shot alignment stopped: direction cannot be determined. Reset AI to retry.\n");
+  return -1;
+ }
+ if (hx*ai->st.turn_heading_x+hy*ai->st.turn_heading_y<0)
+ { hx=-hx; hy=-hy; }
+ ai->st.turn_heading_x=hx;
+ ai->st.turn_heading_y=hy;
+ // Compare both directions in physical coordinates, not stretched pixels.
+ hx*=scale_x;
+ hy*=scale_y;
+ const double error=atan2(hx*ty-hy*tx,hx*tx+hy*ty);
+ if (fabs(error)<=3.0*3.141592653589793/180.0)
+ {
+  BT_all_stop(1);
+  ai->st.turn_aligned_frames++;
+  if (ai->st.turn_aligned_frames>=3)
+  {
+   fprintf(stderr,"Alignment diagnostic: goal_error=%.2f deg, ball_error=%.2f deg, self=(%.1f,%.1f), ball=(%.1f,%.1f), heading=(%.4f,%.4f)\n",atan2(hx*((sy/2.0-ai->st.ball->cy)*scale_y)-hy*((goal_x-ai->st.ball->cx)*scale_x),hx*((goal_x-ai->st.ball->cx)*scale_x)+hy*((sy/2.0-ai->st.ball->cy)*scale_y))*180.0/3.141592653589793,error*180.0/3.141592653589793,ai->st.self->cx,ai->st.self->cy,ai->st.ball->cx,ai->st.ball->cy,hx,hy);
+   fprintf(stderr,"Shot aligned: three settled frames within 3 degrees toward ball. Entering state 105 (slow approach).\n");
+   return 1;
+  }
+  return 0;
+ }
+ ai->st.turn_aligned_frames=0;
+ const int power=(error>0) ? 12 : -12;
+ // The supplied nonblocking API times each motor on the EV3 (milliseconds).
+ // Commands are sent separately, so their starts need not be simultaneous.
+ if (BT_timed_motor_port_start(LEFT_MOTOR,power,0,100,0)!=0 ||
+     BT_timed_motor_port_start(RIGHT_MOTOR,-power,0,100,0)!=0)
+ {
+  ai->st.turn_fault=1;
+  BT_all_stop(1);
+  fprintf(stderr,"Shot alignment stopped: motor command failed. Reset AI to retry.\n");
+  return -1;
+ }
+ // Start the wait after both commands return, never from an older frame time.
+ if (clock_gettime(CLOCK_MONOTONIC,&now)!=0)
+ {
+  ai->st.turn_fault=1;
+  BT_all_stop(1);
+  return -1;
+ }
+ ai->st.shot_turn_phase=1;
+ ai->st.shot_phase_until=now.tv_sec+now.tv_nsec/1e9+0.1;
+ fprintf(stderr,"Shot turn pulse: error=%.2f deg, power=%d, EV3 duration=100 ms\n",
+         error*180.0/3.141592653589793,power);
+ return 0;
+}
+
+
+
+/* State 105: short, low-power forward pulses with fresh settled observations.
+ * Distances are in the calibrated ground plane. Return 1 ready to shoot,
+ * 2 needing alignment, 0 approaching, or -1 on a latched fault.
+ */
+int approach_ball(struct RoboAI *ai)
+{
+ struct timespec now;
+ double seconds,hx,hy,scale_x,scale_y,length,dx,dy,forward,error,gap;
+ int pulse_ms;
+ if (ai==NULL) { BT_all_stop(1); return -1; }
+ if (ai->st.approach_fault) { BT_all_stop(1); return -1; }
+ if (clock_gettime(CLOCK_MONOTONIC,&now)!=0) goto approach_failed;
+ seconds=now.tv_sec+now.tv_nsec/1e9;
+ if (!ai->st.selfID || !ai->st.ballID || ai->st.self==NULL ||
+     ai->st.ball==NULL || sx<=2 || sy<=2) goto approach_failed;
+ if (ai->st.approach_phase==1)
+ {
+  if (seconds<ai->st.approach_until) return 0;
+  BT_all_stop(1);
+  ai->st.approach_phase=2;
+  ai->st.approach_until=seconds+0.4;
+  return 0;
+ }
+ if (ai->st.approach_phase==2 && seconds<ai->st.approach_until) return 0;
+ ai->st.approach_phase=0;
+ hx=ai->st.sdx; hy=ai->st.sdy;
+ if (!isfinite(hx) || !isfinite(hy) || hypot(hx,hy)<1e-6) goto approach_failed;
+ if (hx*ai->st.turn_heading_x+hy*ai->st.turn_heading_y<0) { hx=-hx; hy=-hy; }
+ ai->st.turn_heading_x=hx; ai->st.turn_heading_y=hy;
+ scale_x=FIELD_LENGTH_CM/(sx-2.0); scale_y=FIELD_WIDTH_CM/(sy-2.0);
+ hx*=scale_x; hy*=scale_y;
+ length=hypot(hx,hy);
+ hx/=length; hy/=length;
+ dx=(ai->st.ball->cx-ai->st.self->cx)*scale_x;
+ dy=(ai->st.ball->cy-ai->st.self->cy)*scale_y;
+ forward=dx*hx+dy*hy;
+ error=atan2(hx*dy-hy*dx,forward)*180.0/3.141592653589793;
+ gap=forward-MARKER_TO_BAR_CM-BALL_RADIUS_CM;
+ if (!isfinite(gap) || !isfinite(error) || gap<1.5) goto approach_failed;
+ if (fabs(error)>3.0)
+ {
+  BT_all_stop(1);
+  fprintf(stderr,"Approach paused: angle %.2f deg, gap %.2f cm; return to 104.\n",error,gap);
+  return 2;
+ }
+ if (gap<=APPROACH_GAP_CM+0.5)
+ {
+  BT_all_stop(1);
+  if (check_shot_line(ai,"105 before shot")!=1)
+  {
+   fprintf(stderr,"State 105 stopped: shooting line changed during approach; do not shoot. Reset AI to reposition.\n");
+   goto approach_failed;
+  }
+  if (++ai->st.approach_frames<3) return 0;
+  fprintf(stderr,"Approach ready: estimated crossbar gap %.2f cm, angle %.2f deg. Entering 106.\n",gap,error);
+  return 1;
+ }
+ ai->st.approach_frames=0;
+ pulse_ms=(gap>6.0)?100:50;
+ if (BT_timed_motor_port_start(LEFT_MOTOR|RIGHT_MOTOR,APPROACH_POWER,0,pulse_ms,0)<0)
+  goto approach_failed;
+ if (clock_gettime(CLOCK_MONOTONIC,&now)!=0) goto approach_failed;
+ ai->st.approach_until=now.tv_sec+now.tv_nsec/1e9+pulse_ms/1000.0;
+ ai->st.approach_phase=1;
+ fprintf(stderr,"Approach pulse: gap %.2f cm, angle %.2f deg, power %d, %d ms.\n",gap,error,APPROACH_POWER,pulse_ms);
+ return 0;
+approach_failed:
+ ai->st.approach_fault=1;
+ BT_all_stop(1);
+ fprintf(stderr,"Approach stopped: missing tracking, invalid geometry/shooting line, gap below 1.5 cm or command failure. Reset AI to retry.\n");
+ return -1;
+}
+
+/* State 106: one straight timed push, then brake. Never sleep in the frame loop.
+ * The EV3 times the motion itself; loss of camera frames cannot extend the push.
+ * Returns 0 while running, 1 after stopping, -1 on a latched fault.
+ * Reset the shot fields on every transition from 105 to 106.
+ */
+int execute_shot(struct RoboAI *ai)
+{
+ struct timespec now;
+ double seconds;
+ if (ai==NULL) { BT_all_stop(1); return -1; }
+ if (ai->st.shot_fault) { BT_all_stop(1); return -1; }
+ if (clock_gettime(CLOCK_MONOTONIC,&now)!=0) goto shot_failed;
+ seconds=now.tv_sec+now.tv_nsec/1e9;
+ if (!ai->st.shot_started)
+ {
+  // Require current detections before initiating the single push.
+  if (ai->st.self==NULL || ai->st.ball==NULL)
+  {
+   BT_all_stop(1);
+   return 0;
+  }
+  // Recheck the next camera frame immediately before issuing motor commands.
+  if (check_shot_line(ai,"106 launch")!=1) goto shot_failed;
+  // Trial straight-line trim: lower left power to compensate for right drift.
+  // The teacher API requires separate commands for different motor powers.
+  if (BT_timed_motor_port_start(LEFT_MOTOR,SHOT_LEFT_POWER,
+       SHOT_RAMP_UP_MS,SHOT_RUN_MS,SHOT_RAMP_DOWN_MS)<0) goto shot_failed;
+  if (BT_timed_motor_port_start(RIGHT_MOTOR,SHOT_RIGHT_POWER,
+       SHOT_RAMP_UP_MS,SHOT_RUN_MS,SHOT_RAMP_DOWN_MS)<0) goto shot_failed;
+  ai->st.shot_started=1;
+  // Start the host deadline after the command acknowledgement.
+  if (clock_gettime(CLOCK_MONOTONIC,&now)!=0) goto shot_failed;
+  seconds=now.tv_sec+now.tv_nsec/1e9;
+  ai->st.shot_until=seconds+(SHOT_RAMP_UP_MS+SHOT_RUN_MS+SHOT_RAMP_DOWN_MS)/1000.0;
+  fprintf(stderr,"Shot started: left %d, right %d, ramp %d ms, push %d ms, ramp down %d ms.\n",
+          SHOT_LEFT_POWER,SHOT_RIGHT_POWER,SHOT_RAMP_UP_MS,SHOT_RUN_MS,SHOT_RAMP_DOWN_MS);
+  return 0;
+ }
+ if (seconds>=ai->st.shot_until)
+ {
+  BT_all_stop(1);
+  fprintf(stderr,"Shot completed; stopped in state 107. Result assessment not implemented yet.\n");
+  return 1;
+ }
+ // If our robot disappears during the push, stop rather than extend/restart it.
+ if (ai->st.self==NULL) goto shot_failed;
+ return 0;
+shot_failed:
+ ai->st.shot_fault=1;
+ BT_all_stop(1);
+ fprintf(stderr,"Shot stopped: tracking, clock or motor command failed. Reset AI to retry.\n");
+ return -1;
+}
