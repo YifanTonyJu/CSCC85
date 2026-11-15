@@ -100,8 +100,7 @@ void FrameGrabLoop(void);
 // Webcam setup and frame capture
 void yuyv_to_rgb (struct vdIn *vd, int sx, int sy);
 struct vdIn *initCam(const char *videodevice, int width, int height);
-// Byte Squeezer: 1=fresh frame, 0=discarded frame, -1=camera error.
-int getFrame(struct vdIn *videoIn, int sx, int sy);
+void getFrame(struct vdIn *videoIn, int sx, int sy);
 void closeCam(struct vdIn *videoIn);
 
 // Frame processing

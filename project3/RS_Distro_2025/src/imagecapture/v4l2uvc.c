@@ -22,7 +22,6 @@
 *******************************************************************************/
 
 #include <stdlib.h>
-#include <poll.h>
 
 #include "v4l2uvc.h"
 #include "utils.h"
@@ -37,15 +36,6 @@ static int debug = 0;
 
 
 static int init_v4l2(struct vdIn *vd);
-
-/* Byte Squeezer: interrupted camera ioctls can be retried. EAGAIN is
- * handled by the caller, since DQBUF then means no frame is ready yet. */
-static int camera_ioctl(int fd, unsigned long request, void *arg)
-{
-    int result;
-    do { result=ioctl(fd,request,arg); } while (result<0 && errno==EINTR);
-    return result;
-}
 
 int check_videoIn(struct vdIn *vd, char *device)
 {
@@ -95,13 +85,6 @@ init_videoIn(struct vdIn *vd, char *device, int width, int height, int fps,
 	return -1;
     if (grabmethod < 0 || grabmethod > 1)
 	grabmethod = 1;		//mmap by default;
-    vd->fd=-1;
-    vd->isstreaming=0;
-    vd->frame_clock_started=0;
-    vd->tmpbuffer=NULL;
-    vd->framebuffer=NULL;
-    memset(vd->mem,0,sizeof(vd->mem));
-    memset(vd->mem_length,0,sizeof(vd->mem_length));
     vd->videodevice = NULL;
     vd->status = NULL;
     vd->pictName = NULL;
@@ -162,7 +145,10 @@ init_videoIn(struct vdIn *vd, char *device, int width, int height, int fps,
 	goto error;
     return 0;
   error:
-    close_v4l2(vd);
+    free(vd->videodevice);
+    free(vd->status);
+    free(vd->pictName);
+    close(vd->fd);
     return -1;
 }
   //subroutine to read menu items of controls with type 3
@@ -338,9 +324,9 @@ static int init_v4l2(struct vdIn *vd)
 	int i;
 	int ret = 0;
 
-	if ((vd->fd = open(vd->videodevice, O_RDWR | O_NONBLOCK)) == -1) {
+	if ((vd->fd = open(vd->videodevice, O_RDWR)) == -1) {
 		perror("ERROR opening V4L interface");
-		return -1;
+		exit(1);
 	}
 	memset(&vd->cap, 0, sizeof(struct v4l2_capability));
 	ret = ioctl(vd->fd, VIDIOC_QUERYCAP, &vd->cap);
@@ -393,12 +379,11 @@ static int init_v4l2(struct vdIn *vd)
 		printf("  Frame format: "FOURCC_FORMAT"\n", FOURCC_ARGS(vd->formatIn));
 	}
 	else if(fallback_format >= 0) {
-		// Byte Squeezer: use the matched fallback index, not device_formats[0].
 		// The requested format is not supported but there's a fallback format
 		printf("  Frame format: "FOURCC_FORMAT" ("FOURCC_FORMAT
 			" is not supported by device)\n",
-			FOURCC_ARGS(device_formats[fallback_format]), FOURCC_ARGS(vd->formatIn));
-		vd->formatIn = device_formats[fallback_format];
+			FOURCC_ARGS(device_formats[0]), FOURCC_ARGS(vd->formatIn));
+		vd->formatIn = device_formats[0];
 	}
 	else {
 		// The requested format is not supported and no fallback format is available
@@ -419,15 +404,6 @@ static int init_v4l2(struct vdIn *vd)
 		perror("Unable to set format");
 		goto fatal;
 	}
-	// Byte Squeezer: decode the format the driver actually negotiated.
-	if (vd->fmt.fmt.pix.pixelformat!=V4L2_PIX_FMT_MJPEG &&
-	    vd->fmt.fmt.pix.pixelformat!=V4L2_PIX_FMT_YUYV) {
-		fprintf(stderr,"Driver selected an unsupported pixel format.\n");
-		goto fatal;
-	}
-	if (vd->formatIn!=(int)vd->fmt.fmt.pix.pixelformat)
-		printf("  Negotiated format: " FOURCC_FORMAT "\n",FOURCC_ARGS(vd->fmt.fmt.pix.pixelformat));
-	vd->formatIn=vd->fmt.fmt.pix.pixelformat;
 	if ((vd->fmt.fmt.pix.width != vd->width) ||
 		(vd->fmt.fmt.pix.height != vd->height)) {
 		printf("  Frame size:   %ux%u (requested size %ux%u is not supported by device)\n",
@@ -483,10 +459,6 @@ static int init_v4l2(struct vdIn *vd)
 		perror("Unable to allocate buffers");
 		goto fatal;
 	}
-	if (vd->rb.count<NB_BUFFER) {
-		fprintf(stderr,"Camera supplied too few capture buffers.\n");
-		goto fatal;
-	}
 	/* map the buffers */
 	for (i = 0; i < NB_BUFFER; i++) {
 		memset(&vd->buf, 0, sizeof(struct v4l2_buffer));
@@ -505,11 +477,9 @@ static int init_v4l2(struct vdIn *vd)
 				vd->buf.length, PROT_READ, MAP_SHARED, vd->fd,
 				vd->buf.m.offset);
 		if (vd->mem[i] == MAP_FAILED) {
-			vd->mem[i]=NULL;
 			perror("Unable to map buffer");
 			goto fatal;
 		}
-		vd->mem_length[i]=vd->buf.length;
 		if (debug)
 			printf("Buffer mapped at address %p.\n", vd->mem[i]);
 	}
@@ -536,7 +506,7 @@ static int video_enable(struct vdIn *vd)
     int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     int ret;
 
-    ret = camera_ioctl(vd->fd, VIDIOC_STREAMON, &type);
+    ret = ioctl(vd->fd, VIDIOC_STREAMON, &type);
     if (ret < 0) {
 	perror("Unable to start capture");
 	return ret;
@@ -550,9 +520,9 @@ static int video_disable(struct vdIn *vd)
     int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     int ret;
 
-    ret = camera_ioctl(vd->fd, VIDIOC_STREAMOFF, &type);
+    ret = ioctl(vd->fd, VIDIOC_STREAMOFF, &type);
     if (ret < 0) {
-	perror("Camera shutdown: VIDIOC_STREAMOFF failed (device will still be closed)");
+	perror("Unable to stop capture");
 	return ret;
     }
     vd->isstreaming = 0;
@@ -560,54 +530,22 @@ static int video_disable(struct vdIn *vd)
 }
 
 
-/* Byte Squeezer: 0=fresh decoded frame, 1=not ready/discarded, -1=error.
- * Always requeue a valid dequeued buffer, including empty/bad MJPEG frames.
- */
 int uvcGrab(struct vdIn *vd)
 {
 #define HEADERFRAME1 0xaf
     int ret;
-    int frame_result=0;
-    struct pollfd ready;
 
-    if (!vd || vd->fd<0 || !vd->signalquit) return -1;
     if (!vd->isstreaming)
 	if (video_enable(vd))
 	    goto err;
-    /* Bound the camera wait so GLUT can process keys between attempts.
-     * getFrame() separately faults if no good image arrives for 500 ms. */
-    memset(&ready,0,sizeof(ready));
-    ready.fd=vd->fd;
-    ready.events=POLLIN;
-    ret=poll(&ready,1,50);
-    if (ret==0 || (ret<0 && errno==EINTR)) return 1;
-    if (ret<0) {perror("Camera capture: poll failed");goto err;}
-    if (ready.revents & (POLLERR|POLLHUP|POLLNVAL)) {
-        fprintf(stderr,"Camera capture: poll device error (revents=0x%x).\n",
-                (unsigned int)ready.revents);
-        goto err;
-    }
-    if (!(ready.revents & POLLIN)) return 1;
     memset(&vd->buf, 0, sizeof(struct v4l2_buffer));
     vd->buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     vd->buf.memory = V4L2_MEMORY_MMAP;
-    ret = camera_ioctl(vd->fd, VIDIOC_DQBUF, &vd->buf);
+    ret = ioctl(vd->fd, VIDIOC_DQBUF, &vd->buf);
     if (ret < 0) {
-	if (errno==EAGAIN || errno==EWOULDBLOCK) return 1;
-	perror("Camera capture: VIDIOC_DQBUF failed");
+	perror("Unable to dequeue buffer");
 	goto err;
     }
-
-    // Validate before indexing the one-buffer mmap array or copying bytes.
-    if (vd->buf.index>=NB_BUFFER) {
-        fprintf(stderr,"Camera capture: invalid buffer index %u.\n",vd->buf.index);
-        goto err;
-    }
-    if (vd->buf.bytesused>vd->mem_length[vd->buf.index]) {
-        fprintf(stderr,"Camera capture: frame exceeds mapped buffer.\n");
-        frame_result=-1;goto requeue;
-    }
-    if (vd->buf.flags & V4L2_BUF_FLAG_ERROR) {frame_result=1;goto requeue;}
 
 	/* Capture a single raw frame */
 	if (vd->rawFrameCapture && vd->buf.bytesused > 0) {
@@ -669,62 +607,49 @@ end_capture:
 
     switch (vd->formatIn) {
     case V4L2_PIX_FMT_MJPEG:
-        if (vd->buf.bytesused<=HEADERFRAME1 ||
-            vd->buf.bytesused>(unsigned int)vd->framesizeIn) {
-            frame_result=1; // Do not copy beyond tmpbuffer or reuse an old image.
-            goto requeue;
+        if(vd->buf.bytesused <= HEADERFRAME1) {	/* Prevent crash on empty image */
+/*	    if(debug)*/
+	        printf("Ignoring empty buffer ...\n");
+	    return 0;
         }
-        memcpy(vd->tmpbuffer,vd->mem[vd->buf.index],vd->buf.bytesused);
-        if (jpeg_decode(&vd->framebuffer,vd->tmpbuffer,&vd->width,&vd->height)!=0) {
-            fprintf(stderr,"Camera capture: dropping undecodable MJPEG frame.\n");
-            frame_result=1;
-            goto requeue;
-        }
-        break;
+	memcpy(vd->tmpbuffer, vd->mem[vd->buf.index],vd->buf.bytesused);
+	 /* avi recording is toggled on */
+	if (jpeg_decode(&vd->framebuffer, vd->tmpbuffer, &vd->width,
+	     &vd->height) < 0) {
+	    printf("jpeg decode errors\n");
+	    goto err;
+	}
+
+	if (debug)
+	    printf("bytes in used %d\n", vd->buf.bytesused);
+	break;
     case V4L2_PIX_FMT_YUYV:
-        if (vd->buf.bytesused<(unsigned int)vd->framesizeIn) {
-            frame_result=1;goto requeue;
-        }
-        memcpy(vd->framebuffer,vd->mem[vd->buf.index],(size_t)vd->framesizeIn);
-        break;
+	if (vd->buf.bytesused > vd->framesizeIn)
+	    memcpy(vd->framebuffer, vd->mem[vd->buf.index],
+		   (size_t) vd->framesizeIn);
+	else
+	    memcpy(vd->framebuffer, vd->mem[vd->buf.index],
+		   (size_t) vd->buf.bytesused);
+	break;
     default:
-        frame_result=-1;
-        break;
+	goto err;
+	break;
     }
-requeue:
-    ret = camera_ioctl(vd->fd, VIDIOC_QBUF, &vd->buf);
+    ret = ioctl(vd->fd, VIDIOC_QBUF, &vd->buf);
     if (ret < 0) {
 	perror("Unable to requeue buffer");
 	goto err;
     }
 
-    if (frame_result<0) vd->signalquit=0;
-    return frame_result;
+    return 0;
   err:
     vd->signalquit = 0;
     return -1;
 }
 int close_v4l2(struct vdIn *vd)
 {
-    int result=0;
-    if (!vd) return 0;
-    if (vd->fd>=0 && vd->isstreaming && video_disable(vd)<0) result=-1;
-    /* STREAMOFF can fail after a disconnect. Still release the fd and maps. */
-    if (vd->fd>=0) {
-        if (close(vd->fd)<0) {perror("Camera shutdown: close failed");result=-1;}
-        vd->fd=-1;
-    }
-    vd->isstreaming=0;
-    vd->signalquit=0;
-    for (int i=0;i<NB_BUFFER;i++) {
-        if (vd->mem[i] && vd->mem_length[i]) {
-            if (munmap(vd->mem[i],vd->mem_length[i])<0) {
-                perror("Camera shutdown: munmap failed");result=-1;
-            }
-        }
-        vd->mem[i]=NULL;
-        vd->mem_length[i]=0;
-    }
+    if (vd->isstreaming)
+	video_disable(vd);
     if (vd->tmpbuffer)
 	free(vd->tmpbuffer);
     vd->tmpbuffer = NULL;
@@ -736,7 +661,6 @@ int close_v4l2(struct vdIn *vd)
     vd->videodevice = NULL;
     vd->status = NULL;
     vd->pictName = NULL;
-    return result;
 }
 
 /* return >= 0 ok otherwhise -1 */

@@ -52,7 +52,6 @@ struct vdIn {
     struct v4l2_buffer buf;
     struct v4l2_requestbuffers rb;
     void *mem[NB_BUFFER];
-    size_t mem_length[NB_BUFFER];  // Length of each successful mmap, for cleanup.
     unsigned char *tmpbuffer;
     unsigned char *framebuffer;
     int isstreaming;
@@ -64,8 +63,6 @@ struct vdIn {
     int formatOut;
     int framesizeIn;
     int signalquit;
-    int frame_clock_started;
-    double last_frame_time;       // Monotonic time of last successful frame.
     int toggleAvi;
     int getPict;
     int rawFrameCapture;
