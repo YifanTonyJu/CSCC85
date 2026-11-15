@@ -138,6 +138,10 @@ int BT_turn(char lport, char lpower,  char rport, char rpower);		// Individual c
 int BT_timed_motor_port_start(char port_id, char power, int ramp_up_time, int run_time, int ramp_down_time);
 int BT_timed_motor_port_start_v2(char port_id, char power, int time);
 
+// Byte Squeezer addition: both wheels in one packet, EV3-timed ACTIVE brake.
+// Nonblocking motion; returns after acknowledgement, not after run_ms.
+int BT_timed_motor_pair(char lport, int lpower, char rport, int rpower, int run_ms);
+
 // Sensor operation section
 // If no sensor is plugged into the sensor_port the readings will be 0 for that sensor. If the wrong sensor is
 // plugged into the port then there will be values returned, but they will not correspond to the actual state of 

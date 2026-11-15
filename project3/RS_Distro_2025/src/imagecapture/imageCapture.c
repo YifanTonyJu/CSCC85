@@ -216,7 +216,16 @@ void FrameGrabLoop(void)
    Grab the current frame from the webcam
   ***************************************************/
   big=&bigIm[0];
-  getFrame(webcam,sx,sy);
+  // Byte Squeezer: never run tracking/AI on a failed or discarded frame.
+  const int capture_status=getFrame(webcam,sx,sy);
+  if (capture_status<=0) {
+   if (capture_status<0 && doAI) {
+    BT_all_stop(1); doAI=0;
+    fprintf(stderr,"Camera fault: AI disabled and robot braked. Restore the camera before restarting.\n");
+   }
+   glutPostRedisplay();
+   return;
+  }
   ox=420;
   oy=1;
 
@@ -313,7 +322,12 @@ void FrameGrabLoop(void)
     t2=newImage(sx,sy,3);
     for (i=0;i<25;i++)
     {
-     getFrame(webcam,sx,sy);
+     if (getFrame(webcam,sx,sy)!=1) {
+      deleteImage(t2); free(H); H=NULL; free(Hinv); Hinv=NULL;
+      cornerIdx=0; gotbg=0;
+      fprintf(stderr,"Background capture interrupted: press m to recalibrate with fresh frames.\n");
+      return;
+     }
      t1=imageFromBuffer(frame_buffer,sx,sy,3);
      pointwise_add(t2,t1);
      deleteImage(t1);
@@ -1948,7 +1962,9 @@ struct vdIn *initCam(const char *videodevice, int width, int height)
 	unsigned char *p = NULL;
 	int hwaccel = 1;
 	const char *mode = NULL;
-	int format = V4L2_PIX_FMT_YUYV;
+	// Byte Squeezer: request compressed camera transfer; the existing
+	// uvcGrab() decoder produces the YUYV buffer used by yuyv_to_rgb().
+	int format = V4L2_PIX_FMT_MJPEG;
     int i;					
 	int grabmethod = 1;
 	int fps = 30;
@@ -1965,37 +1981,70 @@ struct vdIn *initCam(const char *videodevice, int width, int height)
 	struct vdIn *videoIn;
 	FILE *file;
 
+	const char *camera_format=getenv("ROBO_CAMERA_FORMAT");
+	if (camera_format && camera_format[0]) {
+	 if (!strcmp(camera_format,"YUYV")) format=V4L2_PIX_FMT_YUYV;
+	 else if (strcmp(camera_format,"MJPEG") && strcmp(camera_format,"MJPG")) {
+	  fprintf(stderr,"ROBO_CAMERA_FORMAT must be MJPEG or YUYV.\n");
+	  return NULL;
+	 }
+	}
+	fprintf(stderr,"Camera request: %s, %d x %d, %d FPS (driver reports actual settings below).\n",
+	        format==V4L2_PIX_FMT_MJPEG?"MJPEG":"YUYV",width,height,fps);
 	printf("%s\n\n",version);
 
 	videoIn = (struct vdIn *) calloc(1, sizeof(struct vdIn));
+	if (!videoIn) return NULL;
 
 	if (init_videoIn
 			(videoIn, (char *) videodevice, width, height, fps, format,
-			 grabmethod, &avifilename[0]) < 0)
-		return(NULL);
+			 grabmethod, &avifilename[0]) < 0) {
+		free(videoIn); return(NULL);
+	}
 	return(videoIn);		// Successfully opened a video device
 }
 
-void getFrame(struct vdIn *videoIn, int sx, int sy)
-{
- /*
-   Grab a single frame from the camera into the frame_buffer (global pointer). Derived from uvccapture.c
+/* Byte Squeezer: 1 = fresh image, 0 = discarded frame, -1 = camera error.
+ * FPS is the recent successful-frame rate of the entire processing loop,
+ * including vision, rendering and Bluetooth/AI work between calls.
  */
-    double dtime;
-
-	// Grab a frame from the video device
-	if (uvcGrab(videoIn) < 0) {
-		fprintf(stderr,"getFrame(): There was an error grabbing the frame from the webcam.\n");
-		return;
-	}
-    yuyv_to_rgb(videoIn, sx, sy); 
-    videoIn->getPict = 0;
-
-	// Print FPS if needed.
-    frameNo++;
-    time(&time2);
-    dtime=difftime(time2,time1);
-    if (printFPS) fprintf(stderr,"FPS= %f\n",(double)frameNo/dtime);
+int getFrame(struct vdIn *videoIn, int sx, int sy)
+{
+ static double window_start=-1,last_frame=-1,max_gap=0;
+ static unsigned int window_frames=0;
+ const int status=uvcGrab(videoIn);
+ if (status<0) {
+  fprintf(stderr,"getFrame(): Camera capture/decode failed.\n");
+  return -1;
+ }
+ if (status>0) return 0;
+ if (videoIn->width!=sx || videoIn->height!=sy) {
+  fprintf(stderr,"Camera dimensions changed mid-stream; restart and recalibrate.\n");
+  return -1;
+ }
+ yuyv_to_rgb(videoIn,sx,sy);
+ videoIn->getPict=0;
+ frameNo++;
+ if (!printFPS) {window_start=last_frame=-1;window_frames=0;max_gap=0;}
+ else {
+  struct timespec t;
+  if (clock_gettime(CLOCK_MONOTONIC,&t)==0) {
+   const double now=t.tv_sec+t.tv_nsec/1e9;
+   if (window_start<0) {window_start=last_frame=now;window_frames=0;max_gap=0;}
+   else {
+    const double gap=now-last_frame;
+    if (gap>max_gap) max_gap=gap;
+    last_frame=now;window_frames++;
+    const double elapsed=now-window_start;
+    if (elapsed>=1.0) {
+     fprintf(stderr,"Pipeline FPS=%.1f, max frame gap=%.1f ms (recent %.2f s)\n",
+             window_frames/elapsed,1000*max_gap,elapsed);
+     window_start=now;window_frames=0;max_gap=0;
+    }
+   }
+  }
+ }
+ return 1;
 }
 
 void closeCam(struct vdIn *videoIn)

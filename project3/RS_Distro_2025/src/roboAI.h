@@ -38,8 +38,8 @@
 
 // Provisional measured-field configuration: x is goal-to-goal, y is width.
 // Update these values after measuring the calibrated field rectangle.
-#define FIELD_LENGTH_CM 111.76
-#define FIELD_WIDTH_CM 71.12
+#define FIELD_LENGTH_CM 170
+#define FIELD_WIDTH_CM 115
 #define SHOT_DISTANCE_CM 30.0
 
 // State 105: measured marker-to-crossbar offset; provisional tennis-ball radius.
@@ -76,6 +76,44 @@
 #define ALIGN_INITIAL_SETTLE_SEC 0.20
 #define ALIGN_PULSE_SETTLE_SEC 0.25
 #define APPROACH_SETTLE_SEC 0.20
+
+/* Mode 1 only: aim at a distant run-up point, accelerate once, then brake.
+ * SHOT_DISTANCE_CM and the older approach/push settings above are retained
+ * for mode 2. All distances below require the measured field calibration.
+ * Speed/latency/footprint values are INITIAL ESTIMATES: calibrate on the bot.
+ */
+#define PENALTY_RUNUP_CM 45.0       // Marker centre to ball centre at staging
+#define PENALTY_MIN_RUNUP_GAP_CM 18.0 // Free travel before crossbar contact
+#define PENALTY_TURN_MIN_POWER 18
+#define PENALTY_TURN_MAX_POWER 38
+#define PENALTY_TURN_KP 0.65        // Power per degree, clamped to min/max
+#define PENALTY_DRIVE_FAST_POWER 65
+#define PENALTY_DRIVE_NEAR_POWER 24
+#define PENALTY_STEER_KP 0.65
+#define PENALTY_STEER_MAX 12.0
+#define PENALTY_AIM_SETTLE_SEC 0.08
+#define PENALTY_AIM_FINE_DEG 18.0
+#define PENALTY_AIM_PULSE_MS 60
+#define PENALTY_START_POWER 40
+#define PENALTY_ACCEL_SEC 0.30
+#define PENALTY_COMMAND_MS 250      // EV3 auto-brakes if updates cease
+#define PENALTY_MAX_SPEED_CM_S 75.0 // Measured upper bound needed for leases
+#define PENALTY_STOP_LATENCY_SEC 0.035 // Camera/command/braking lead estimate
+#define PENALTY_FOLLOW_THROUGH_CM 0.8 // Maximum planned travel past contact
+#define PENALTY_COMMIT_GAP_CM 8.0   // Straight wheels close to contact
+#define PENALTY_BALL_MOVED_CM 1.5
+#define PENALTY_BALL_PLAN_DRIFT_CM 3.0
+#define PENALTY_LANE_ERROR_CM 5.0
+#define PENALTY_RUN_TIMEOUT_SEC 2.0
+#define PENALTY_BODY_RADIUS_CM 18.0 // Must enclose the entire rotating robot
+#define PENALTY_CLEARANCE_CM 2.0
+
+struct PenaltyData {
+ double planned_bx,planned_by;       // Staging plan, in cm
+ double bx,by,ux,uy;                // Frozen ball and shot direction at launch
+ double started,last_time,last_rx,last_ry,speed,command_until;
+ int finished;                     // Latches after any run-up stop; no re-kick
+};
 
 /* Mode 2 uses the same faster tolerance profile as Mode 1 above.
  * Run: ./src/roboSoccer /dev/video0 1 2 (red uniform, chase mode).
@@ -114,6 +152,7 @@ struct ChaseData {
 };
 
 struct AI_data{
+    struct PenaltyData penalty;
     struct ChaseData chase;
 	// This data structure is used to hold all data relevant to the state of the AI.
 	// This includes, of course, the current state, as well as the status of
@@ -148,7 +187,7 @@ struct AI_data{
     int approach_phase, approach_frames, approach_fault;
     double approach_until;
     int shot_started, shot_fault;
-    double shot_until; // Monotonic deadline for the state 106 push.
+    double shot_until; // Absolute deadline for the single penalty run-up.
 
 	// Object ID status for self, opponent, and ball. Just boolean 
         // values indicating whether blobs have been found for each of these

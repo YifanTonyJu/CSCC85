@@ -786,9 +786,12 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
   switch (ai->st.state)
   {
    case 101:
-    BT_all_stop(0);
+    BT_all_stop(1);
     if (choose_shot_point(ai))
     {
+     ai->st.shot_started=0;
+     ai->st.shot_fault=0;
+     ai->st.shot_until=0;
      ai->st.turn_heading_x=old_dx;
      ai->st.turn_heading_y=old_dy;
      ai->st.turn_started_at=0;
@@ -838,10 +841,7 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
     const int result=approach_ball(ai);
     if (result==1)
     {
-     ai->st.shot_started=0;
-     ai->st.shot_fault=0;
-     ai->st.shot_until=0;
-     ai->st.state=106;
+     ai->st.state=106; // Keep the same run-up; never clear the one-shot latch.
     }
     else if (result==2)
     {
@@ -856,7 +856,7 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
     if (execute_shot(ai)==1) ai->st.state=107;
     break;
    case 107:
-    // Result assessment is the next implementation step. Do not retry yet.
+    // Terminal one-shot hold. Only a manual AI reset permits another attempt.
     BT_all_stop(1);
     break;
   }
@@ -902,11 +902,84 @@ int check_shot_line(struct RoboAI *ai, const char *stage)
  return fabs(error)<=SHOT_LINE_TOLERANCE_DEG ? 1 : 0;
 }
 
-/* State 101: choose a point SHOT_DISTANCE_CM behind the ball, away from goal centre.
+/* Penalty-only helpers. Heading is signed using the previous marker axis;
+ * the original identification routine remains the source of the initial sign.
+ */
+static double penalty_clock(void)
+{
+ struct timespec t;
+ if (clock_gettime(CLOCK_MONOTONIC,&t)!=0) return -1;
+ return t.tv_sec+t.tv_nsec/1e9;
+}
+static double penalty_clip(double x,double lo,double hi)
+{ return fmax(lo,fmin(hi,x)); }
+static double penalty_angle(double hx,double hy,double dx,double dy)
+{ return atan2(hx*dy-hy*dx,hx*dx+hy*dy)*180.0/3.141592653589793; }
+static int penalty_heading(struct RoboAI *ai,double *hx,double *hy)
+{
+ double x=ai->st.sdx,y=ai->st.sdy;
+ if (!isfinite(x)||!isfinite(y)||hypot(x,y)<1e-6 ||
+     !isfinite(ai->st.turn_heading_x)||!isfinite(ai->st.turn_heading_y)||
+     hypot(ai->st.turn_heading_x,ai->st.turn_heading_y)<1e-6) return 0;
+ if (x*ai->st.turn_heading_x+y*ai->st.turn_heading_y<0) {x=-x;y=-y;}
+ ai->st.turn_heading_x=x; ai->st.turn_heading_y=y;
+ x*=FIELD_LENGTH_CM/(sx-2.0); y*=FIELD_WIDTH_CM/(sy-2.0);
+ const double n=hypot(x,y); *hx=x/n; *hy=y/n;
+ return 1;
+}
+static int penalty_inside(double x,double y)
+{
+ const double m=PENALTY_BODY_RADIUS_CM+PENALTY_CLEARANCE_CM;
+ return isfinite(x)&&isfinite(y)&&x>=m&&x<=FIELD_LENGTH_CM-m&&
+        y>=m&&y<=FIELD_WIDTH_CM-m;
+}
+static double penalty_segment_distance(double ax,double ay,double bx,double by,
+                                       double px,double py)
+{
+ const double dx=bx-ax,dy=by-ay,n=dx*dx+dy*dy;
+ const double t=n>1e-9?penalty_clip(((px-ax)*dx+(py-ay)*dy)/n,0,1):0;
+ return hypot(px-ax-t*dx,py-ay-t*dy);
+}
+static int penalty_tracking(struct RoboAI *ai)
+{
+ if (!ai||sx<=2||sy<=2||!ai->st.selfID||!ai->st.ballID||
+     !ai->st.self||!ai->st.ball) return 0;
+ const double kx=FIELD_LENGTH_CM/(sx-2.0),ky=FIELD_WIDTH_CM/(sy-2.0);
+ const double bx=(ai->st.ball->cx-1)*kx,by=(ai->st.ball->cy-1)*ky;
+ return penalty_inside((ai->st.self->cx-1)*kx,(ai->st.self->cy-1)*ky)&&
+        isfinite(bx)&&isfinite(by)&&bx>=0&&bx<=FIELD_LENGTH_CM&&
+        by>=0&&by<=FIELD_WIDTH_CM;
+}
+static int penalty_plan_current(struct RoboAI *ai)
+{
+ if (!penalty_tracking(ai)) return 0;
+ return hypot((ai->st.ball->cx-1)*FIELD_LENGTH_CM/(sx-2.0)-ai->st.penalty.planned_bx,
+              (ai->st.ball->cy-1)*FIELD_WIDTH_CM/(sy-2.0)-ai->st.penalty.planned_by)
+        <=PENALTY_BALL_PLAN_DRIFT_CM;
+}
+static int penalty_turn(struct RoboAI *ai,double error,int duration)
+{
+ (void)ai;
+ int power=(int)lround(penalty_clip(PENALTY_TURN_KP*fabs(error),
+                                  PENALTY_TURN_MIN_POWER,PENALTY_TURN_MAX_POWER));
+ if (error<0) power=-power;
+ return BT_timed_motor_pair(LEFT_MOTOR,power,RIGHT_MOTOR,-power,duration);
+}
+static int penalty_forward(double base,double steer,int duration)
+{
+ // Apply the measured left/right trim at every forward power. Allocate
+ // steering headroom before trim, so saturation never erases the correction.
+ const double l=penalty_clip(base+steer,0,100)*SHOT_LEFT_POWER/100.0;
+ const double r=penalty_clip(base-steer,0,100)*SHOT_RIGHT_POWER/100.0;
+ return BT_timed_motor_pair(LEFT_MOTOR,(int)lround(l),RIGHT_MOTOR,(int)lround(r),duration);
+}
+
+/* State 101: choose a point PENALTY_RUNUP_CM behind the ball, away from goal centre.
  * Requires the field corners to have been calibrated. getH() maps those
  * corners to (1,1)..(sx-1,sy-1), so the physical spans are sx-2 and sy-2.
  * Normalize in centimetres, not pixels: the two image scales can differ.
- * This selects a destination only; it does not plan an obstacle-free route.
+ * This checks a direct route with a circular footprint; blocked routes wait.
+ * A detour planner is not implemented in penalty mode.
  */
 int choose_shot_point(struct RoboAI *ai)
 {
@@ -930,20 +1003,30 @@ int choose_shot_point(struct RoboAI *ai)
      ball_x<0 || ball_x>FIELD_LENGTH_CM ||
      ball_y<0 || ball_y>FIELD_WIDTH_CM) return 0;
 
- const double target_x=ball_x-SHOT_DISTANCE_CM*dx/distance;
- const double target_y=ball_y-SHOT_DISTANCE_CM*dy/distance;
+ const double target_x=ball_x-PENALTY_RUNUP_CM*dx/distance;
+ const double target_y=ball_y-PENALTY_RUNUP_CM*dy/distance;
  // Do not silently move an out-of-field target: that would change shot alignment.
- // Robot-body clearance and route checks belong to the later movement step.
+ // Check the whole marker-centred footprint and direct route below.
  if (target_x<0 || target_x>FIELD_LENGTH_CM ||
      target_y<0 || target_y>FIELD_WIDTH_CM) return 0;
 
+ const double rx=(ai->st.self->cx-1)*cm_per_x;
+ const double ry=(ai->st.self->cy-1)*cm_per_y;
+ if (!penalty_inside(rx,ry)||!penalty_inside(target_x,target_y) ||
+     penalty_segment_distance(rx,ry,target_x,target_y,ball_x,ball_y)<
+       PENALTY_BODY_RADIUS_CM+BALL_RADIUS_CM+PENALTY_CLEARANCE_CM) {
+  fprintf(stderr,"Penalty staging route blocked/too close to ball or border; staying in 101.\n");
+  return 0;
+ }
+ memset(&ai->st.penalty,0,sizeof(ai->st.penalty));
+ ai->st.penalty.planned_bx=ball_x; ai->st.penalty.planned_by=ball_y;
  ai->st.shot_point_x=1.0+target_x/cm_per_x;
  ai->st.shot_point_y=1.0+target_y/cm_per_y;
  ai->st.shot_point_valid=1;
  ai->DPhead=addCross(ai->DPhead,(int)lround(ai->st.shot_point_x),
                     (int)lround(ai->st.shot_point_y),12,255,255,255);
  fprintf(stderr,"Shot point: (%.1f, %.1f) pixels; %.1f cm behind ball\n",
-         ai->st.shot_point_x,ai->st.shot_point_y,SHOT_DISTANCE_CM);
+         ai->st.shot_point_x,ai->st.shot_point_y,PENALTY_RUNUP_CM);
  return 1;
 }
 
@@ -957,23 +1040,23 @@ int choose_shot_point(struct RoboAI *ai)
  */
 int turn_to_shot_point(struct RoboAI *ai)
 {
- if (ai==NULL) { BT_all_stop(0); return -1; }
- if (ai->st.turn_fault) { BT_all_stop(0); return -1; }
+ if (ai==NULL) { BT_all_stop(1); return -1; }
+ if (ai->st.turn_fault) { BT_all_stop(1); return -1; }
  struct timespec now;
  if (clock_gettime(CLOCK_MONOTONIC,&now)!=0)
  {
   ai->st.turn_fault=1;
-  BT_all_stop(0);
+  BT_all_stop(1);
   return -1;
  }
  const double seconds=now.tv_sec+now.tv_nsec/1e9;
  if (ai->st.turn_started_at==0) ai->st.turn_started_at=seconds;
- if (!ai->st.shot_point_valid || !ai->st.selfID || ai->st.self==NULL ||
+ if (!penalty_plan_current(ai) || !ai->st.shot_point_valid || !ai->st.selfID || ai->st.self==NULL ||
      sx<=2 || sy<=2 || seconds-ai->st.turn_started_at>8.0)
  {
   fprintf(stderr,"Turn stopped: missing detection/target or 8-second timeout. Reset AI to retry.\n");
   ai->st.turn_fault=1;
-  BT_all_stop(0);
+  BT_all_stop(1);
   return -1;
  }
  double hx=ai->st.sdx, hy=ai->st.sdy;
@@ -984,12 +1067,15 @@ int turn_to_shot_point(struct RoboAI *ai)
  const double tx=(ai->st.shot_point_x-ai->st.self->cx)*scale_x;
  const double ty=(ai->st.shot_point_y-ai->st.self->cy)*scale_y;
  const double target_distance=hypot(tx,ty);
+ if (isfinite(target_distance) && target_distance<=TARGET_ARRIVAL_CM) {
+  BT_all_stop(1); return 1; // Already at staging; no atan2(0,0).
+ }
  if (!isfinite(heading_length) || heading_length<1e-6 ||
      !isfinite(previous_length) || previous_length<1e-6 ||
      !isfinite(target_distance) || target_distance<1e-6)
  {
   ai->st.turn_fault=1;
-  BT_all_stop(0);
+  BT_all_stop(1);
   fprintf(stderr,"Turn stopped: direction cannot be determined. Reset AI to retry.\n");
   return -1;
  }
@@ -1003,7 +1089,7 @@ int turn_to_shot_point(struct RoboAI *ai)
  const double error=atan2(hx*ty-hy*tx,hx*tx+hy*ty);
  if (fabs(error)<=TARGET_HEADING_TOLERANCE_DEG*3.141592653589793/180.0)
  {
-  BT_all_stop(0);
+  BT_all_stop(1);
   ai->st.turn_aligned_frames++;
   if (ai->st.turn_aligned_frames>=CONFIRM_FRAMES)
   {
@@ -1013,11 +1099,10 @@ int turn_to_shot_point(struct RoboAI *ai)
   return 0;
  }
  ai->st.turn_aligned_frames=0;
- const int power=(error>0) ? TARGET_TURN_POWER : -TARGET_TURN_POWER;
- if (BT_turn(LEFT_MOTOR,power,RIGHT_MOTOR,-power)!=0)
+ if (penalty_turn(ai,error*180.0/3.141592653589793,PENALTY_COMMAND_MS)!=0)
  {
   ai->st.turn_fault=1;
-  BT_all_stop(0);
+  BT_all_stop(1);
   fprintf(stderr,"Turn stopped: motor command failed. Reset AI to retry.\n");
   return -1;
  }
@@ -1033,22 +1118,22 @@ int turn_to_shot_point(struct RoboAI *ai)
  */
 int drive_to_shot_point(struct RoboAI *ai)
 {
- if (ai==NULL) { BT_all_stop(0); return -1; }
- if (ai->st.drive_fault) { BT_all_stop(0); return -1; }
+ if (ai==NULL) { BT_all_stop(1); return -1; }
+ if (ai->st.drive_fault) { BT_all_stop(1); return -1; }
  struct timespec now;
  if (clock_gettime(CLOCK_MONOTONIC,&now)!=0)
  {
   ai->st.drive_fault=1;
-  BT_all_stop(0);
+  BT_all_stop(1);
   return -1;
  }
  const double seconds=now.tv_sec+now.tv_nsec/1e9;
  if (ai->st.drive_started_at==0) ai->st.drive_started_at=seconds;
- if (!ai->st.shot_point_valid || !ai->st.selfID || ai->st.self==NULL ||
+ if (!penalty_plan_current(ai) || !ai->st.shot_point_valid || !ai->st.selfID || ai->st.self==NULL ||
      sx<=2 || sy<=2 || seconds-ai->st.drive_started_at>20.0)
  {
   ai->st.drive_fault=1;
-  BT_all_stop(0);
+  BT_all_stop(1);
   fprintf(stderr,"Drive stopped: missing detection/target or 20-second timeout. Reset AI to retry.\n");
   return -1;
  }
@@ -1064,7 +1149,7 @@ int drive_to_shot_point(struct RoboAI *ai)
      !isfinite(previous_length) || previous_length<1e-6)
  {
   ai->st.drive_fault=1;
-  BT_all_stop(0);
+  BT_all_stop(1);
   fprintf(stderr,"Drive stopped: position or heading cannot be determined. Reset AI to retry.\n");
   return -1;
  }
@@ -1095,272 +1180,208 @@ int drive_to_shot_point(struct RoboAI *ai)
  const double error=atan2(hx*ty-hy*tx,hx*tx+hy*ty);
  if (fabs(error)>DRIVE_REALIGN_DEG*3.141592653589793/180.0)
  {
-  BT_all_stop(0);
+  BT_all_stop(1);
   fprintf(stderr,"Drive paused: heading error %.1f degrees; return to state 102.\n",error*180.0/3.141592653589793);
   return 2;
  }
- const int power=(distance<=DRIVE_SLOW_DISTANCE_CM) ? DRIVE_SLOW_POWER : DRIVE_FAST_POWER;
- if (BT_drive(LEFT_MOTOR,RIGHT_MOTOR,power)!=0)
+ const double blend=penalty_clip((distance-TARGET_ARRIVAL_CM)/15.0,0,1);
+ const double power=PENALTY_DRIVE_NEAR_POWER+
+                    blend*(PENALTY_DRIVE_FAST_POWER-PENALTY_DRIVE_NEAR_POWER);
+ const double steer=penalty_clip(PENALTY_STEER_KP*error*180.0/3.141592653589793,
+                                 -PENALTY_STEER_MAX,PENALTY_STEER_MAX);
+ const double hlen=hypot(hx,hy);
+ const double rx=(ai->st.self->cx-1)*scale_x,ry=(ai->st.self->cy-1)*scale_y;
+ // Shorten the lease near the waypoint to avoid a full fast frame of overshoot.
+ const int ms=(int)penalty_clip(1000*fmax(0.5,distance-TARGET_ARRIVAL_CM)/
+                               PENALTY_MAX_SPEED_CM_S,1,PENALTY_COMMAND_MS);
+ const double reach=PENALTY_MAX_SPEED_CM_S*ms/1000.0;
+ const double ex=rx+reach*hx/hlen,ey=ry+reach*hy/hlen;
+ const double bx=(ai->st.ball->cx-1)*scale_x,by=(ai->st.ball->cy-1)*scale_y;
+ if (!penalty_inside(ex,ey)||penalty_segment_distance(rx,ry,ex,ey,bx,by)<
+       PENALTY_BODY_RADIUS_CM+BALL_RADIUS_CM+PENALTY_CLEARANCE_CM) {
+  ai->st.drive_fault=1; BT_all_stop(1);
+  fprintf(stderr,"Penalty positioning stopped: path too close to ball/border.\n");
+  return -1;
+ }
+ if (penalty_forward(power,steer,ms)!=0)
  {
   ai->st.drive_fault=1;
-  BT_all_stop(0);
+  BT_all_stop(1);
   fprintf(stderr,"Drive stopped: motor command failed. Reset AI to retry.\n");
   return -1;
  }
  return 0;
 }
 
-/* State 104: settle, then rotate in place toward the current ball position.
- * State 101 places the robot behind the ball relative to goal centre.
- * Preserve the heading from 103; never reuse the initial self-ID heading.
- * Use SHOT_ALIGN_POWER, EV3-timed 100 ms pulses, configurable tolerance,
- * and CONFIRM_FRAMES confirmation without a total timeout. Return 1 aligned, 0 turning,
- * or -1 on a latched fault. No forward motion or shooting in this function.
+/* State 104: coarse proportional turns run continuously at 18..38 power.
+ * Near alignment use 60 ms corrections and an 80 ms settling interval. This
+ * retains settled confirmation without pausing after every large turn.
  */
 int align_shot(struct RoboAI *ai)
 {
- if (ai==NULL) { BT_all_stop(1); return -1; }
- if (ai->st.turn_fault) { BT_all_stop(1); return -1; }
- struct timespec now;
- if (clock_gettime(CLOCK_MONOTONIC,&now)!=0)
- {
-  ai->st.turn_fault=1;
-  BT_all_stop(1);
-  return -1;
- }
- const double seconds=now.tv_sec+now.tv_nsec/1e9;
- if (ai->st.turn_started_at==0)
- {
-  ai->st.turn_started_at=seconds;
-  ai->st.shot_turn_phase=0;
-  ai->st.shot_phase_until=0;
- }
- if (!ai->st.ballID || ai->st.ball==NULL ||
-     (ai->st.side!=0 && ai->st.side!=1) || !ai->st.selfID || ai->st.self==NULL ||
-     sx<=2 || sy<=2)
- {
-  fprintf(stderr,"Shot alignment stopped: robot/ball detection or field data missing. Reset AI to retry.\n");
-  ai->st.turn_fault=1;
-  BT_all_stop(1);
-  return -1;
- }
- const double elapsed=seconds-ai->st.turn_started_at;
- // Let the drive stop before making a new heading decision.
- if (elapsed<ALIGN_INITIAL_SETTLE_SEC)
- {
-  BT_all_stop(1);
-  ai->st.turn_aligned_frames=0;
-  return 0;
- }
- // EV3 ends each powered pulse itself; brake and allow settling before measuring.
- if (ai->st.shot_turn_phase==1)
- {
-  if (seconds<ai->st.shot_phase_until) return 0;
-  BT_all_stop(1);
+ if (!ai) {BT_all_stop(1);return -1;}
+ { // Local scope permits the shared failure label in C and C++.
+ double now=penalty_clock(),hx,hy;
+ if (ai->st.turn_fault || now<0 || !penalty_plan_current(ai) ||
+     !penalty_heading(ai,&hx,&hy)) goto failed;
+ if (ai->st.turn_started_at==0) {
+  ai->st.turn_started_at=now;
   ai->st.shot_turn_phase=2;
-  ai->st.shot_phase_until=seconds+ALIGN_PULSE_SETTLE_SEC;
-  return 0;
+  ai->st.shot_phase_until=now+PENALTY_AIM_SETTLE_SEC;
  }
- if (ai->st.shot_turn_phase==2)
- {
+ if (now-ai->st.turn_started_at>12.0) goto failed;
+ if (ai->st.shot_turn_phase==1) {
+  if (now<ai->st.shot_phase_until) return 0;
+  BT_all_stop(1);ai->st.shot_turn_phase=2;
+  ai->st.shot_phase_until=now+PENALTY_AIM_SETTLE_SEC;return 0;
+ }
+ if (ai->st.shot_turn_phase==2) {
   BT_all_stop(1);
-  if (seconds<ai->st.shot_phase_until) return 0;
+  if (now<ai->st.shot_phase_until) return 0;
   ai->st.shot_turn_phase=0;
  }
- double hx=ai->st.sdx, hy=ai->st.sdy;
- const double previous_length=hypot(ai->st.turn_heading_x,ai->st.turn_heading_y);
- const double heading_length=hypot(hx,hy);
- const double scale_x=FIELD_LENGTH_CM/(sx-2.0);
- const double scale_y=FIELD_WIDTH_CM/(sy-2.0);
- const double goal_x=(ai->st.side==0) ? sx-1.0 : 1.0;
- const double tx=(ai->st.ball->cx-ai->st.self->cx)*scale_x;
- const double ty=(ai->st.ball->cy-ai->st.self->cy)*scale_y;
- const double target_distance=hypot(tx,ty);
- if (!isfinite(heading_length) || heading_length<1e-6 ||
-     !isfinite(previous_length) || previous_length<1e-6 ||
-     !isfinite(target_distance) || target_distance<1e-6)
- {
-  ai->st.turn_fault=1;
-  BT_all_stop(1);
-  fprintf(stderr,"Shot alignment stopped: direction cannot be determined. Reset AI to retry.\n");
-  return -1;
+ const double dx=(ai->st.ball->cx-ai->st.self->cx)*FIELD_LENGTH_CM/(sx-2.0);
+ const double dy=(ai->st.ball->cy-ai->st.self->cy)*FIELD_WIDTH_CM/(sy-2.0);
+ const double error=penalty_angle(hx,hy,dx,dy);
+ if (ai->st.shot_turn_phase==3 && fabs(error)<=PENALTY_AIM_FINE_DEG) {
+  BT_all_stop(1);ai->st.shot_turn_phase=2;
+  ai->st.shot_phase_until=now+PENALTY_AIM_SETTLE_SEC;return 0;
  }
- if (hx*ai->st.turn_heading_x+hy*ai->st.turn_heading_y<0)
- { hx=-hx; hy=-hy; }
- ai->st.turn_heading_x=hx;
- ai->st.turn_heading_y=hy;
- // Compare both directions in physical coordinates, not stretched pixels.
- hx*=scale_x;
- hy*=scale_y;
- const double error=atan2(hx*ty-hy*tx,hx*tx+hy*ty);
- if (fabs(error)<=BALL_ALIGN_TOLERANCE_DEG*3.141592653589793/180.0)
- {
+ if (fabs(error)<=BALL_ALIGN_TOLERANCE_DEG) {
   BT_all_stop(1);
-  ai->st.turn_aligned_frames++;
-  if (ai->st.turn_aligned_frames>=CONFIRM_FRAMES)
-  {
-   fprintf(stderr,"Alignment diagnostic: goal_error=%.2f deg, ball_error=%.2f deg, self=(%.1f,%.1f), ball=(%.1f,%.1f), heading=(%.4f,%.4f)\n",atan2(hx*((sy/2.0-ai->st.ball->cy)*scale_y)-hy*((goal_x-ai->st.ball->cx)*scale_x),hx*((goal_x-ai->st.ball->cx)*scale_x)+hy*((sy/2.0-ai->st.ball->cy)*scale_y))*180.0/3.141592653589793,error*180.0/3.141592653589793,ai->st.self->cx,ai->st.self->cy,ai->st.ball->cx,ai->st.ball->cy,hx,hy);
-   fprintf(stderr,"Shot aligned: configured ball-heading tolerance confirmed. Entering state 105.\n");
+  if (++ai->st.turn_aligned_frames>=CONFIRM_FRAMES) {
+   fprintf(stderr,"Penalty aimed from distance: %.2f deg; ready for run-up.\n",error);
    return 1;
   }
   return 0;
  }
  ai->st.turn_aligned_frames=0;
- const int power=(error>0) ? SHOT_ALIGN_POWER : -SHOT_ALIGN_POWER;
- // The supplied nonblocking API times each motor on the EV3 (milliseconds).
- // Commands are sent separately, so their starts need not be simultaneous.
- if (BT_timed_motor_port_start(LEFT_MOTOR,power,0,100,0)!=0 ||
-     BT_timed_motor_port_start(RIGHT_MOTOR,-power,0,100,0)!=0)
- {
-  ai->st.turn_fault=1;
-  BT_all_stop(1);
-  fprintf(stderr,"Shot alignment stopped: motor command failed. Reset AI to retry.\n");
-  return -1;
- }
- // Start the wait after both commands return, never from an older frame time.
- if (clock_gettime(CLOCK_MONOTONIC,&now)!=0)
- {
-  ai->st.turn_fault=1;
-  BT_all_stop(1);
-  return -1;
- }
- ai->st.shot_turn_phase=1;
- ai->st.shot_phase_until=now.tv_sec+now.tv_nsec/1e9+0.1;
- fprintf(stderr,"Shot turn pulse: error=%.2f deg, power=%d, EV3 duration=100 ms\n",
-         error*180.0/3.141592653589793,power);
+ const int fine=fabs(error)<=PENALTY_AIM_FINE_DEG;
+ const int ms=fine?PENALTY_AIM_PULSE_MS:PENALTY_COMMAND_MS;
+ if (penalty_turn(ai,error,ms)!=0) goto failed;
+ ai->st.shot_turn_phase=fine?1:3;
+ ai->st.shot_phase_until=now+ms/1000.0;
  return 0;
-}
-
-
-
-/* State 105: short, low-power forward pulses with fresh settled observations.
- * Distances are in the calibrated ground plane. Return 1 ready to shoot,
- * 2 needing alignment, 0 approaching, or -1 on a latched fault.
- */
-int approach_ball(struct RoboAI *ai)
-{
- struct timespec now;
- double seconds,hx,hy,scale_x,scale_y,length,dx,dy,forward,error,gap;
- int pulse_ms, power;
- if (ai==NULL) { BT_all_stop(1); return -1; }
- if (ai->st.approach_fault) { BT_all_stop(1); return -1; }
- if (clock_gettime(CLOCK_MONOTONIC,&now)!=0) goto approach_failed;
- seconds=now.tv_sec+now.tv_nsec/1e9;
- if (!ai->st.selfID || !ai->st.ballID || ai->st.self==NULL ||
-     ai->st.ball==NULL || sx<=2 || sy<=2) goto approach_failed;
- if (ai->st.approach_phase==1)
- {
-  if (seconds<ai->st.approach_until) return 0;
-  BT_all_stop(1);
-  ai->st.approach_phase=2;
-  ai->st.approach_until=seconds+APPROACH_SETTLE_SEC;
-  return 0;
  }
- if (ai->st.approach_phase==2 && seconds<ai->st.approach_until) return 0;
- ai->st.approach_phase=0;
- hx=ai->st.sdx; hy=ai->st.sdy;
- if (!isfinite(hx) || !isfinite(hy) || hypot(hx,hy)<1e-6) goto approach_failed;
- if (hx*ai->st.turn_heading_x+hy*ai->st.turn_heading_y<0) { hx=-hx; hy=-hy; }
- ai->st.turn_heading_x=hx; ai->st.turn_heading_y=hy;
- scale_x=FIELD_LENGTH_CM/(sx-2.0); scale_y=FIELD_WIDTH_CM/(sy-2.0);
- hx*=scale_x; hy*=scale_y;
- length=hypot(hx,hy);
- hx/=length; hy/=length;
- dx=(ai->st.ball->cx-ai->st.self->cx)*scale_x;
- dy=(ai->st.ball->cy-ai->st.self->cy)*scale_y;
- forward=dx*hx+dy*hy;
- error=atan2(hx*dy-hy*dx,forward)*180.0/3.141592653589793;
- gap=forward-MARKER_TO_BAR_CM-BALL_RADIUS_CM;
- if (!isfinite(gap) || !isfinite(error) || gap<APPROACH_MIN_GAP_CM) goto approach_failed;
- if (fabs(error)>BALL_REALIGN_DEG ||
-     (gap<=APPROACH_GAP_CM+APPROACH_READY_EXTRA_CM &&
-      fabs(error)>BALL_ALIGN_TOLERANCE_DEG))
- {
-  BT_all_stop(1);
-  ai->st.approach_frames=0;
-  fprintf(stderr,"Approach paused: angle %.2f deg, gap %.2f cm; return to 104.\n",error,gap);
-  return 2;
- }
- if (gap<=APPROACH_GAP_CM+APPROACH_READY_EXTRA_CM)
- {
-  BT_all_stop(1);
-  if (check_shot_line(ai,"105 before shot")!=1)
-  {
-   fprintf(stderr,"State 105 stopped: shooting line changed during approach; do not shoot. Reset AI to reposition.\n");
-   goto approach_failed;
-  }
-  if (++ai->st.approach_frames<CONFIRM_FRAMES) return 0;
-  fprintf(stderr,"Approach ready: estimated crossbar gap %.2f cm, angle %.2f deg. Entering 106.\n",gap,error);
-  return 1;
- }
- ai->st.approach_frames=0;
- pulse_ms=(gap>6.0)?100:50;
- power=(gap>6.0)?APPROACH_POWER:APPROACH_NEAR_POWER;
- if (BT_timed_motor_port_start(LEFT_MOTOR|RIGHT_MOTOR,power,0,pulse_ms,0)<0)
-  goto approach_failed;
- if (clock_gettime(CLOCK_MONOTONIC,&now)!=0) goto approach_failed;
- ai->st.approach_until=now.tv_sec+now.tv_nsec/1e9+pulse_ms/1000.0;
- ai->st.approach_phase=1;
- fprintf(stderr,"Approach pulse: gap %.2f cm, angle %.2f deg, power %d, %d ms.\n",gap,error,power,pulse_ms);
- return 0;
-approach_failed:
- ai->st.approach_fault=1;
- BT_all_stop(1);
- fprintf(stderr,"Approach stopped: missing tracking, invalid geometry/shooting line, gap below 1.5 cm or command failure. Reset AI to retry.\n");
+failed:
+ ai->st.turn_fault=1;BT_all_stop(1);
+ fprintf(stderr,"Penalty aim stopped: tracking/plan/timeout/command fault; reset required.\n");
  return -1;
 }
 
-/* State 106: one straight timed push, then brake. Never sleep in the frame loop.
- * The EV3 times the motion itself; loss of camera frames cannot extend the push.
- * Returns 0 while running, 1 after stopping, -1 on a latched fault.
- * Reset the shot fields on every transition from 105 to 106.
+/* State 105 now validates and LAUNCHES the run-up from the staging point.
+ * There is no creep to the ball and no stop between 105 and 106.
+ * Return 2 only before launch if heading needs another settled correction.
+ */
+int approach_ball(struct RoboAI *ai)
+{
+ double hx,hy;
+ if (!ai) {BT_all_stop(1);return -1;}
+ { // Exit this scope on failure; compatible with the supplied g++ build.
+ if (ai->st.approach_fault || !penalty_plan_current(ai) ||
+     !penalty_heading(ai,&hx,&hy)) goto failed;
+ const double dx=(ai->st.ball->cx-ai->st.self->cx)*FIELD_LENGTH_CM/(sx-2.0);
+ const double dy=(ai->st.ball->cy-ai->st.self->cy)*FIELD_WIDTH_CM/(sy-2.0);
+ if (fabs(penalty_angle(hx,hy,dx,dy))>BALL_ALIGN_TOLERANCE_DEG) {
+  BT_all_stop(1);return 2;
+ }
+ if (execute_shot(ai)<0) goto failed;
+ return 1;
+ }
+failed:
+ ai->st.approach_fault=1;BT_all_stop(1);return -1;
+}
+
+static int penalty_finish(struct RoboAI *ai,const char *reason)
+{
+ ai->st.penalty.finished=1;
+ BT_all_stop(1);
+ fprintf(stderr,"Penalty stopped: %s. Holding; no second kick.\n",reason);
+ return 1;
+}
+
+/* One continuous run-up. Camera frames raise the power, retaining straight-line
+ * trim and small steering corrections until the final 8 cm. Freeze the ball
+ * position on launch: never chase it after contact. Stop on first ball motion,
+ * the predicted contact plane, a short EV3 lease expiry, or any fault.
+ * The small follow-through is a geometric limit, NOT a timed post-hit push.
  */
 int execute_shot(struct RoboAI *ai)
 {
- struct timespec now;
- double seconds;
- if (ai==NULL) { BT_all_stop(1); return -1; }
- if (ai->st.shot_fault) { BT_all_stop(1); return -1; }
- if (clock_gettime(CLOCK_MONOTONIC,&now)!=0) goto shot_failed;
- seconds=now.tv_sec+now.tv_nsec/1e9;
- if (!ai->st.shot_started)
- {
-  // Require current detections before initiating the single push.
-  if (ai->st.self==NULL || ai->st.ball==NULL)
-  {
-   BT_all_stop(1);
-   return 0;
-  }
-  // Recheck the next camera frame immediately before issuing motor commands.
-  if (check_shot_line(ai,"106 launch")!=1) goto shot_failed;
-  // Trial straight-line trim: lower left power to compensate for right drift.
-  // The teacher API requires separate commands for different motor powers.
-  if (BT_timed_motor_port_start(LEFT_MOTOR,SHOT_LEFT_POWER,
-       SHOT_RAMP_UP_MS,SHOT_RUN_MS,SHOT_RAMP_DOWN_MS)<0) goto shot_failed;
-  if (BT_timed_motor_port_start(RIGHT_MOTOR,SHOT_RIGHT_POWER,
-       SHOT_RAMP_UP_MS,SHOT_RUN_MS,SHOT_RAMP_DOWN_MS)<0) goto shot_failed;
+ double hx,hy;
+ if (!ai) {BT_all_stop(1);return -1;}
+ struct PenaltyData *p=&ai->st.penalty;
+ { // Keep initialized locals inside the scope exited by failure paths.
+ if (ai->st.shot_fault) {BT_all_stop(1);return -1;}
+ if (p->finished) {BT_all_stop(1);return 1;}
+ const double now=penalty_clock();
+ if (now<0) goto failed;
+ // An expired lease must NEVER be renewed. That would start another approach
+ // after the robot had already braked, potentially causing a second touch.
+ if (ai->st.shot_started && now>=p->command_until)
+  return penalty_finish(ai,"motor timer expired (contact not confirmed)");
+ if (!penalty_tracking(ai)||!penalty_heading(ai,&hx,&hy)) goto failed;
+ const double kx=FIELD_LENGTH_CM/(sx-2.0),ky=FIELD_WIDTH_CM/(sy-2.0);
+ const double rx=(ai->st.self->cx-1)*kx,ry=(ai->st.self->cy-1)*ky;
+ const double bx=(ai->st.ball->cx-1)*kx,by=(ai->st.ball->cy-1)*ky;
+ if (!ai->st.shot_started) {
+  const double dx=bx-rx,dy=by-ry,d=hypot(dx,dy);
+  if (!penalty_plan_current(ai)||!isfinite(d)||d<1e-6 ||
+      d-MARKER_TO_BAR_CM-BALL_RADIUS_CM<PENALTY_MIN_RUNUP_GAP_CM ||
+      fabs(penalty_angle(hx,hy,dx,dy))>BALL_ALIGN_TOLERANCE_DEG ||
+      check_shot_line(ai,"105 run-up launch")!=1) goto failed;
+  p->bx=bx;p->by=by;p->ux=dx/d;p->uy=dy/d;
+  p->started=now;p->last_time=now;p->last_rx=rx;p->last_ry=ry;p->speed=0;
+  ai->st.shot_until=now+PENALTY_RUN_TIMEOUT_SEC;
+  // Latch before the FIRST command, even if acknowledgement fails.
   ai->st.shot_started=1;
-  // Start the host deadline after the command acknowledgement.
-  if (clock_gettime(CLOCK_MONOTONIC,&now)!=0) goto shot_failed;
-  seconds=now.tv_sec+now.tv_nsec/1e9;
-  ai->st.shot_until=seconds+(SHOT_RAMP_UP_MS+SHOT_RUN_MS+SHOT_RAMP_DOWN_MS)/1000.0;
-  fprintf(stderr,"Shot started: left %d, right %d, ramp %d ms, push %d ms, ramp down %d ms.\n",
-          SHOT_LEFT_POWER,SHOT_RIGHT_POWER,SHOT_RAMP_UP_MS,SHOT_RUN_MS,SHOT_RAMP_DOWN_MS);
-  return 0;
+  fprintf(stderr,"Penalty run-up: %.1f cm free travel; power %d -> 100 in %.2f s; wheel trim %d:%d.\n",
+          d-MARKER_TO_BAR_CM-BALL_RADIUS_CM,PENALTY_START_POWER,
+          PENALTY_ACCEL_SEC,SHOT_LEFT_POWER,SHOT_RIGHT_POWER);
  }
- if (seconds>=ai->st.shot_until)
- {
-  BT_all_stop(1);
-  fprintf(stderr,"Shot completed; stopped in state 107. Result assessment not implemented yet.\n");
-  return 1;
+ if (now>=ai->st.shot_until) goto failed;
+ const double dt=now-p->last_time;
+ if (dt>0.001) {
+  const double travel=(rx-p->last_rx)*p->ux+(ry-p->last_ry)*p->uy;
+  // Reject position jumps rather than interpreting them as a huge velocity.
+  if (hypot(rx-p->last_rx,ry-p->last_ry)>PENALTY_MAX_SPEED_CM_S*dt+2.0) goto failed;
+  const double measured=penalty_clip(travel/dt,0,PENALTY_MAX_SPEED_CM_S);
+  p->speed=0.5*p->speed+0.5*measured;
  }
- // If our robot disappears during the push, stop rather than extend/restart it.
- if (ai->st.self==NULL) goto shot_failed;
+ p->last_time=now;p->last_rx=rx;p->last_ry=ry;
+ const double dx=p->bx-rx,dy=p->by-ry;
+ const double remaining=dx*p->ux+dy*p->uy-
+        MARKER_TO_BAR_CM*(hx*p->ux+hy*p->uy)-BALL_RADIUS_CM;
+ const double lane=fabs(dx*p->uy-dy*p->ux);
+ const double heading_error=penalty_angle(hx,hy,dx,dy);
+ if (!isfinite(remaining)||lane>PENALTY_LANE_ERROR_CM||
+     fabs(heading_error)>18.0) goto failed;
+ if (hypot(bx-p->bx,by-p->by)>=PENALTY_BALL_MOVED_CM) {
+  if (remaining>PENALTY_COMMIT_GAP_CM) goto failed; // Ball moved before contact
+  return penalty_finish(ai,"ball moved at contact");
+ }
+ const double lead=p->speed*PENALTY_STOP_LATENCY_SEC;
+ if (remaining+PENALTY_FOLLOW_THROUGH_CM<=lead)
+  return penalty_finish(ai,"reached predicted contact/braking point");
+ // Cap every command by the fixed contact location, not the live ball. Even
+ // a lost camera stream gets an EV3 active brake, never a 1-second push.
+ const double allowed=remaining+PENALTY_FOLLOW_THROUGH_CM;
+ const int ms=(int)floor(fmin(PENALTY_COMMAND_MS,
+                            1000.0*allowed/PENALTY_MAX_SPEED_CM_S));
+ if (ms<1) return penalty_finish(ai,"contact travel limit reached");
+ const double travel=PENALTY_MAX_SPEED_CM_S*ms/1000.0;
+ if (!penalty_inside(rx+travel*hx,ry+travel*hy)) goto failed;
+ const double ramp=penalty_clip((now-p->started)/PENALTY_ACCEL_SEC,0,1);
+ const double power=PENALTY_START_POWER+(100-PENALTY_START_POWER)*ramp;
+ const double steer=remaining>PENALTY_COMMIT_GAP_CM ?
+   penalty_clip(PENALTY_STEER_KP*heading_error,-PENALTY_STEER_MAX,PENALTY_STEER_MAX):0;
+ p->command_until=now+ms/1000.0;
+ if (penalty_forward(power,steer,ms)!=0) goto failed;
  return 0;
-shot_failed:
- ai->st.shot_fault=1;
- BT_all_stop(1);
- fprintf(stderr,"Shot stopped: tracking, clock or motor command failed. Reset AI to retry.\n");
+ }
+failed:
+ ai->st.shot_fault=1;p->finished=1;BT_all_stop(1);
+ fprintf(stderr,"Penalty run-up aborted: tracking, geometry, timeout or motor fault; no restart until reset.\n");
  return -1;
 }
 

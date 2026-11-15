@@ -379,11 +379,12 @@ static int init_v4l2(struct vdIn *vd)
 		printf("  Frame format: "FOURCC_FORMAT"\n", FOURCC_ARGS(vd->formatIn));
 	}
 	else if(fallback_format >= 0) {
+		// Byte Squeezer: use the matched fallback index, not device_formats[0].
 		// The requested format is not supported but there's a fallback format
 		printf("  Frame format: "FOURCC_FORMAT" ("FOURCC_FORMAT
 			" is not supported by device)\n",
-			FOURCC_ARGS(device_formats[0]), FOURCC_ARGS(vd->formatIn));
-		vd->formatIn = device_formats[0];
+			FOURCC_ARGS(device_formats[fallback_format]), FOURCC_ARGS(vd->formatIn));
+		vd->formatIn = device_formats[fallback_format];
 	}
 	else {
 		// The requested format is not supported and no fallback format is available
@@ -404,6 +405,15 @@ static int init_v4l2(struct vdIn *vd)
 		perror("Unable to set format");
 		goto fatal;
 	}
+	// Byte Squeezer: decode the format the driver actually negotiated.
+	if (vd->fmt.fmt.pix.pixelformat!=V4L2_PIX_FMT_MJPEG &&
+	    vd->fmt.fmt.pix.pixelformat!=V4L2_PIX_FMT_YUYV) {
+		fprintf(stderr,"Driver selected an unsupported pixel format.\n");
+		goto fatal;
+	}
+	if (vd->formatIn!=(int)vd->fmt.fmt.pix.pixelformat)
+		printf("  Negotiated format: " FOURCC_FORMAT "\n",FOURCC_ARGS(vd->fmt.fmt.pix.pixelformat));
+	vd->formatIn=vd->fmt.fmt.pix.pixelformat;
 	if ((vd->fmt.fmt.pix.width != vd->width) ||
 		(vd->fmt.fmt.pix.height != vd->height)) {
 		printf("  Frame size:   %ux%u (requested size %ux%u is not supported by device)\n",
@@ -530,10 +540,14 @@ static int video_disable(struct vdIn *vd)
 }
 
 
+/* Byte Squeezer: 0=fresh decoded frame, 1=discarded frame, -1=error.
+ * Always requeue a valid dequeued buffer, including empty/bad MJPEG frames.
+ */
 int uvcGrab(struct vdIn *vd)
 {
 #define HEADERFRAME1 0xaf
     int ret;
+    int frame_result=0;
 
     if (!vd->isstreaming)
 	if (video_enable(vd))
@@ -546,6 +560,11 @@ int uvcGrab(struct vdIn *vd)
 	perror("Unable to dequeue buffer");
 	goto err;
     }
+
+    // Validate before indexing the one-buffer mmap array or copying bytes.
+    if (vd->buf.index>=NB_BUFFER) goto err;
+    if (vd->buf.bytesused>vd->buf.length) {frame_result=-1;goto requeue;}
+    if (vd->buf.flags & V4L2_BUF_FLAG_ERROR) {frame_result=1;goto requeue;}
 
 	/* Capture a single raw frame */
 	if (vd->rawFrameCapture && vd->buf.bytesused > 0) {
@@ -607,41 +626,37 @@ end_capture:
 
     switch (vd->formatIn) {
     case V4L2_PIX_FMT_MJPEG:
-        if(vd->buf.bytesused <= HEADERFRAME1) {	/* Prevent crash on empty image */
-/*	    if(debug)*/
-	        printf("Ignoring empty buffer ...\n");
-	    return 0;
+        if (vd->buf.bytesused<=HEADERFRAME1 ||
+            vd->buf.bytesused>(unsigned int)vd->framesizeIn) {
+            frame_result=1; // Do not copy beyond tmpbuffer or reuse an old image.
+            goto requeue;
         }
-	memcpy(vd->tmpbuffer, vd->mem[vd->buf.index],vd->buf.bytesused);
-	 /* avi recording is toggled on */
-	if (jpeg_decode(&vd->framebuffer, vd->tmpbuffer, &vd->width,
-	     &vd->height) < 0) {
-	    printf("jpeg decode errors\n");
-	    goto err;
-	}
-
-	if (debug)
-	    printf("bytes in used %d\n", vd->buf.bytesused);
-	break;
+        memcpy(vd->tmpbuffer,vd->mem[vd->buf.index],vd->buf.bytesused);
+        if (jpeg_decode(&vd->framebuffer,vd->tmpbuffer,&vd->width,&vd->height)!=0) {
+            fprintf(stderr,"MJPEG decode error.\n");
+            frame_result=-1;
+            goto requeue;
+        }
+        break;
     case V4L2_PIX_FMT_YUYV:
-	if (vd->buf.bytesused > vd->framesizeIn)
-	    memcpy(vd->framebuffer, vd->mem[vd->buf.index],
-		   (size_t) vd->framesizeIn);
-	else
-	    memcpy(vd->framebuffer, vd->mem[vd->buf.index],
-		   (size_t) vd->buf.bytesused);
-	break;
+        if (vd->buf.bytesused<(unsigned int)vd->framesizeIn) {
+            frame_result=1;goto requeue;
+        }
+        memcpy(vd->framebuffer,vd->mem[vd->buf.index],(size_t)vd->framesizeIn);
+        break;
     default:
-	goto err;
-	break;
+        frame_result=-1;
+        break;
     }
+requeue:
     ret = ioctl(vd->fd, VIDIOC_QBUF, &vd->buf);
     if (ret < 0) {
 	perror("Unable to requeue buffer");
 	goto err;
     }
 
-    return 0;
+    if (frame_result<0) vd->signalquit=0;
+    return frame_result;
   err:
     vd->signalquit = 0;
     return -1;
