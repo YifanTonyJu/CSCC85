@@ -99,6 +99,9 @@ double ref_Y[2];                                // Y reference coorditanes from 
 int got_Y=0;				                    // Got Y adjustment
 // ** END OF GLOBAL DATA DECLARATIONS ** //
 
+// Diagnostics for the first controller call after the user enables AI.
+static int ai_start_pending=0;
+
 /*********************************************************************
 Image processing setup and frame processing loop
 **********************************************************************/
@@ -208,6 +211,7 @@ void FrameGrabLoop(void)
   struct image *t1, *t2, *t3;
   struct image *labIm, *blobIm;
   static int nblobs=0;
+  static int camera_fault_reported=0;
   double *U, *s, *V, *rv1;
   FILE *f;
   double R,G,B,Hu,Sa,Va;
@@ -219,9 +223,14 @@ void FrameGrabLoop(void)
   // Byte Squeezer: never run tracking/AI on a failed or discarded frame.
   const int capture_status=getFrame(webcam,sx,sy);
   if (capture_status<=0) {
-   if (capture_status<0 && doAI) {
-    BT_all_stop(1); doAI=0;
-    fprintf(stderr,"Camera fault: AI disabled and robot braked. Restore the camera before restarting.\n");
+   if (capture_status<0 && !camera_fault_reported) {
+    camera_fault_reported=1;
+    doAI=0;
+    ai_start_pending=0;
+    DIR_FWD=DIR_BACK=DIR_L=DIR_R=0;
+    fprintf(stderr,"Camera fault: AI disabled; requesting robot brake. Restart the application after checking the camera.\n");
+    const int stop_status=BT_all_stop(1);
+    fprintf(stderr,"Camera fault: brake command %s.\n",stop_status==0?"acknowledged":"failed");
    }
    glutPostRedisplay();
    return;
@@ -426,7 +435,13 @@ void FrameGrabLoop(void)
    //  the blob ids are also set.   
    if (blobs)
    {
-    if (doAI==1) skynet.runAI(&skynet,blobs,NULL);
+    if (doAI==1) {
+     const int first_call=ai_start_pending;
+     ai_start_pending=0;
+     if (first_call) fprintf(stderr,"AI first frame: entering controller at state %d (may call Bluetooth).\n",skynet.st.state);
+     skynet.runAI(&skynet,blobs,NULL);
+     if (first_call) fprintf(stderr,"AI first frame: controller returned.\n");
+    }
     else if (doAI==2) skynet.calibrate(&skynet,blobs);
     blobIm=renderBlobs(labIm,blobs);
     // Render anything in the display list
@@ -1703,8 +1718,23 @@ void kbHandler(unsigned char key, int x, int y)
  }
 
  // Toggle AI processing on/off
- if (key=='t') if (doAI==1) doAI=0; else if (doAI==0) doAI=1;		// Ignores doAI=2 (calibration)
- if (key=='r') {setupAI(AIMode,botCol,&skynet); doAI=0;}		// Resets the state of the AI (may need full reset)
+ if (key=='t') {
+  if (doAI==1) {
+   doAI=0;ai_start_pending=0;
+   BT_all_stop(1);
+   fprintf(stderr,"AI disabled.\n");
+  } else if (doAI==0) {
+   if (!webcam || !webcam->signalquit)
+    fprintf(stderr,"Cannot enable AI: camera fault is latched; restart the application.\n");
+   else {doAI=1;ai_start_pending=1;fprintf(stderr,"AI enabled; waiting for a fresh frame with blobs.\n");}
+  }
+ }
+ if (key=='r') {
+  doAI=0;ai_start_pending=0;
+  fprintf(stderr,"AI reset: starting (sends a Bluetooth stop command).\n");
+  setupAI(AIMode,botCol,&skynet);
+  fprintf(stderr,"AI reset: complete. Press t to enable.\n");
+ }
 
  // Controls for recording the corners of the playing field
  if (key=='z')
@@ -1864,6 +1894,10 @@ void kbHandler(unsigned char key, int x, int y)
  if (key=='f') {if (printFPS==0) printFPS=1; else printFPS=0;}
 
  // Robot robot manual override
+ if ((key=='i'||key=='j'||key=='k'||key=='l') && (!webcam||!webcam->signalquit)) {
+  fprintf(stderr,"Manual motion blocked: camera fault; restart the application.\n");
+  return;
+ }
  if (key=='i') {if (DIR_FWD==0) {DIR_FWD=1; DIR_L=0; DIR_R=0; DIR_BACK=0; BT_drive(LEFT_MOTOR, RIGHT_MOTOR,75);} else {DIR_FWD=0; BT_all_stop(0);}}
  if (key=='j') {if (DIR_L==0) {DIR_L=1; DIR_R=0; DIR_FWD=0; DIR_BACK=0; BT_turn(LEFT_MOTOR, 50, RIGHT_MOTOR, -50);} else {DIR_L=0; BT_all_stop(0);}}
  if (key=='l') {if (DIR_R==0) {DIR_R=1; DIR_L=0; DIR_FWD=0; DIR_BACK=0; BT_turn(LEFT_MOTOR, -50, RIGHT_MOTOR, 50);} else {DIR_R=0; BT_all_stop(0);}}
@@ -2004,7 +2038,7 @@ struct vdIn *initCam(const char *videodevice, int width, int height)
 	return(videoIn);		// Successfully opened a video device
 }
 
-/* Byte Squeezer: 1 = fresh image, 0 = discarded frame, -1 = camera error.
+/* Byte Squeezer: 1 = fresh image, 0 = not ready/discarded, -1 = latched fault.
  * FPS is the recent successful-frame rate of the entire processing loop,
  * including vision, rendering and Bluetooth/AI work between calls.
  */
@@ -2012,16 +2046,43 @@ int getFrame(struct vdIn *videoIn, int sx, int sy)
 {
  static double window_start=-1,last_frame=-1,max_gap=0;
  static unsigned int window_frames=0;
+ struct timespec capture_time;
+ double capture_now;
+ if (!videoIn || !videoIn->signalquit) return -1;
+ if (clock_gettime(CLOCK_MONOTONIC,&capture_time)!=0) {
+  perror("Camera capture: monotonic clock failed");
+  videoIn->signalquit=0;return -1;
+ }
+ capture_now=capture_time.tv_sec+capture_time.tv_nsec/1e9;
+ if (!videoIn->frame_clock_started) {
+  videoIn->last_frame_time=capture_now;
+  videoIn->frame_clock_started=1;
+ }
  const int status=uvcGrab(videoIn);
  if (status<0) {
+  videoIn->signalquit=0;
   fprintf(stderr,"getFrame(): Camera capture/decode failed.\n");
   return -1;
  }
- if (status>0) return 0;
+ if (clock_gettime(CLOCK_MONOTONIC,&capture_time)!=0) {
+  perror("Camera capture: monotonic clock failed");
+  videoIn->signalquit=0;return -1;
+ }
+ capture_now=capture_time.tv_sec+capture_time.tv_nsec/1e9;
+ if (status>0) {
+  if (capture_now-videoIn->last_frame_time>=0.5) {
+   fprintf(stderr,"Camera capture timeout: no usable frame for %.0f ms. AI must stay off until restart.\n",
+           1000*(capture_now-videoIn->last_frame_time));
+   videoIn->signalquit=0;return -1;
+  }
+  return 0;
+ }
  if (videoIn->width!=sx || videoIn->height!=sy) {
   fprintf(stderr,"Camera dimensions changed mid-stream; restart and recalibrate.\n");
+  videoIn->signalquit=0;
   return -1;
  }
+ videoIn->last_frame_time=capture_now;
  yuyv_to_rgb(videoIn,sx,sy);
  videoIn->getPict=0;
  frameNo++;
