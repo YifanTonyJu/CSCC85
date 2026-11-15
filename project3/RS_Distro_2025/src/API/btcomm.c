@@ -711,6 +711,52 @@ int BT_timed_motor_port_start(char port_id, char power, int ramp_up_time, int ru
 }
 
 
+/* Byte Squeezer addition. The original timed API coasts at expiry and sends
+ * each wheel separately. Put two TIME_POWER operations in one direct command
+ * and request brake=1 on BOTH. Refreshing with ramp=0 updates the running power;
+ * no deliberate stop or sleep occurs between camera frames. A stale host can
+ * never extend this command. Existing API calls and chase behaviour are intact.
+ */
+int BT_timed_motor_pair(char lport, int lpower, char rport, int rpower, int run_ms)
+{
+ unsigned char cmd[37]={0}, reply[1024];
+ const int ports[2]={lport,rport}, powers[2]={lpower,rpower};
+ if (!socket_id || *socket_id<0 || lport==rport ||
+     (lport!=1 && lport!=2 && lport!=4 && lport!=8) ||
+     (rport!=1 && rport!=2 && rport!=4 && rport!=8) ||
+     lpower<-100 || lpower>100 || rpower<-100 || rpower>100 ||
+     run_ms<1 || run_ms>1000) return -1;
+ const unsigned int id=(unsigned int)message_id_counter++ & 0xffff;
+ cmd[0]=sizeof(cmd)-2; cmd[2]=id&255; cmd[3]=(id>>8)&255;
+ for (int i=0;i<2;i++) {
+  unsigned char *p=cmd+7+15*i;
+  p[0]=opOUTPUT_TIME_POWER; p[1]=0; p[2]=ports[i];
+  p[3]=0x81; p[4]=(unsigned char)powers[i];
+  p[5]=0x82; p[6]=0; p[7]=0;             // No ramp reset
+  p[8]=0x82; p[9]=run_ms&255; p[10]=(run_ms>>8)&255;
+  p[11]=0x82; p[12]=0; p[13]=0; p[14]=1; // No coast-down; active brake
+ }
+ size_t sent=0, received=0, wanted=2;
+ while (sent<sizeof(cmd)) {
+  ssize_t n=send(*socket_id,cmd+sent,sizeof(cmd)-sent,MSG_NOSIGNAL);
+  if (n<0 && errno==EINTR) continue;
+  if (n<=0) return -1;
+  sent+=(size_t)n;
+ }
+ // Read the complete framed reply, including short stream reads.
+ while (received<wanted) {
+  ssize_t n=read(*socket_id,reply+received,wanted-received);
+  if (n<0 && errno==EINTR) continue;
+  if (n<=0) return -1;
+  received+=(size_t)n;
+  if (received==2) {
+   wanted=2+reply[0]+256u*reply[1];
+   if (wanted<5 || wanted>sizeof(reply)) return -1;
+  }
+ }
+ return (reply[2]==cmd[2] && reply[3]==cmd[3] && reply[4]==0x02) ? 0 : -1;
+}
+
 int BT_timed_motor_port_start_v2(char port_id, char power, int time){
  ////////////////////////////////////////////////////////////////////////////////////////////////
  //

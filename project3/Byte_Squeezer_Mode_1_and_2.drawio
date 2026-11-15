@@ -1,0 +1,259 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net" agent="Byte Squeezer" version="24.7.17" type="device">
+  <diagram id="1" name="Mode 1 - Penalty shot">
+    <mxGraphModel dx="1200" dy="1650" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1350" pageHeight="1650" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="BYTE SQUEEZER  |  MODE 1&#10;Penalty shot" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#142d4e;strokeColor=#142d4e;fontColor=#ffffff;fontFamily=Helvetica;fontSize=26;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="30" y="25" width="1290" height="90" />
+        </mxCell>
+        <mxCell id="legend" value="Solid blue = implemented   |   Dashed amber = proposed extension&#10;Each camera frame: update tracking, run one state action, then return." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="30" y="125" width="1290" height="65" />
+        </mxCell>
+        <mxCell id="100" value="100 | Identify robot&#10;id_bot()&#10;Initialize heading and own side" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="215" width="390" height="90" />
+        </mxCell>
+        <mxCell id="101" value="101 | Choose shot position&#10;choose_shot_point()&#10;30 cm behind the detected ball" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="365" width="390" height="90" />
+        </mxCell>
+        <mxCell id="102" value="102 | Turn toward target&#10;turn_to_shot_point()&#10;Rotate; confirm heading" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="515" width="390" height="90" />
+        </mxCell>
+        <mxCell id="103" value="103 | Drive to target&#10;drive_to_shot_point()&#10;Brake and settle on arrival" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="665" width="390" height="90" />
+        </mxCell>
+        <mxCell id="104" value="104 | Face the ball&#10;align_shot()&#10;Short turns; observe after settling" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="815" width="390" height="90" />
+        </mxCell>
+        <mxCell id="105" value="105 | Approach the ball&#10;approach_ball()&#10;Short forward pulses; recheck geometry" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="965" width="390" height="90" />
+        </mxCell>
+        <mxCell id="106" value="106 | Push / shoot&#10;execute_shot()&#10;Check line; timed push; brake" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="1115" width="390" height="90" />
+        </mxCell>
+        <mxCell id="107" value="107 | Stop after shot&#10;BT_all_stop(1)&#10;CURRENT endpoint: no result detection" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="1265" width="390" height="90" />
+        </mxCell>
+        <mxCell id="108" value="108 | Finish attempt [planned]&#10;finish_attempt()&#10;Brake and wait for reset" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#fff5e6;strokeColor=#b7791f;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;dashed=1;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="1415" width="390" height="90" />
+        </mxCell>
+        <mxCell id="edge1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="100" target="101">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label1" value="Self-ID succeeds" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="310" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge2" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="101" target="102">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label2" value="Valid in-field target" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="460" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge3" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="102" target="103">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label3" value="Heading error &lt;= 8 deg&#10;for 3 frames" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="610" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge4" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="103" target="104">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label4" value="Distance &lt;= 1.5 cm; settle 0.4 s;&#10;line error &lt;= 5 deg for 3 checks" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="760" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge5" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="104" target="105">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label5" value="Heading error &lt;= 3 deg&#10;for 3 settled frames" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="910" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge6" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="105" target="106">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label6" value="Gap 1.5-3.5 cm; heading &lt;= 3 deg;&#10;line &lt;= 5 deg for 3 settled checks" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="1060" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge7" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="106" target="107">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label7" value="Timed push completes; brake" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="1210" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge8" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="107" target="108">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label8" value="PLANNED: confirmed goal,&#10;or assessment / retry limit reached" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="1360" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge9" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="103" target="102">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="350" y="710.0" />
+              <mxPoint x="350" y="560.0" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="return1" value="Heading error&#10;&gt; 18 deg" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=15;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="195" y="585" width="140" height="65" />
+        </mxCell>
+        <mxCell id="edge10" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="105" target="104">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="350" y="1010.0" />
+              <mxPoint x="350" y="860.0" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="return2" value="Heading error&#10;&gt; 3 deg" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=15;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="195" y="885" width="140" height="65" />
+        </mxCell>
+        <mxCell id="edge11" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;dashed=1;" edge="1" parent="1" source="107" target="101">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="85" y="1310.0" />
+              <mxPoint x="85" y="410.0" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="retry" value="PLANNED RETRY&#10;assess_shot()&#10;&#10;Confirmed miss,&#10;ball visible + settled,&#10;retry budget remains.&#10;Return to 101." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#fff5e6;strokeColor=#b7791f;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;dashed=1;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="100" y="1080" width="265" height="190" />
+        </mxCell>
+        <mxCell id="fault" value="CURRENT FAULT HANDLING&#10;Fault in 102-106: brake and&#10;latch in the same state.&#10;Manual reset is required.&#10;No automatic recovery yet." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="85" y="215" width="280" height="135" />
+        </mxCell>
+        <mxCell id="assessment" value="PROPOSED RESULT CHECK&#10;107 adds assess_shot().&#10;Goal requires observed crossing&#10;of the calibrated goal mouth.&#10;Missing ball is not a goal.&#10;At most 2 retries; 3 s undecided&#10;ends the attempt in 108." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#fff5e6;strokeColor=#b7791f;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;dashed=1;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="980" y="1200" width="340" height="210" />
+        </mxCell>
+        <mxCell id="footer" value="No transition condition met: remain in the same state. Reset restarts identification in 100.&#10;Target selection currently does not plan a route around the ball or check full robot-body clearance." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=17;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="30" y="1540" width="1290" height="80" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="2" name="Mode 2 - Chase and kick">
+    <mxGraphModel dx="1200" dy="1650" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1350" pageHeight="1650" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="BYTE SQUEEZER  |  MODE 2&#10;Chase the ball and kick repeatedly" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#142d4e;strokeColor=#142d4e;fontColor=#ffffff;fontFamily=Helvetica;fontSize=26;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="30" y="25" width="1290" height="90" />
+        </mxCell>
+        <mxCell id="legend" value="Dashed amber = proposed states / behaviour; only initialization already exists.&#10;Repeat the kick-and-chase cycle until the AI is stopped." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="30" y="125" width="1290" height="65" />
+        </mxCell>
+        <mxCell id="200" value="200 | Identify robot&#10;id_bot()&#10;Initialize pose" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="215" width="390" height="90" />
+        </mxCell>
+        <mxCell id="201" value="201 | Plan the next kick&#10;plan_chase_kick()&#10;Predict ball; choose safe direction / route" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#fff5e6;strokeColor=#b7791f;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;dashed=1;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="365" width="390" height="90" />
+        </mxCell>
+        <mxCell id="202" value="202 | Face next waypoint&#10;turn_to_waypoint()&#10;Rotate toward planned waypoint" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#fff5e6;strokeColor=#b7791f;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;dashed=1;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="515" width="390" height="90" />
+        </mxCell>
+        <mxCell id="203" value="203 | Reach behind-ball position&#10;drive_to_waypoint()&#10;Follow a safe route around the ball" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#fff5e6;strokeColor=#b7791f;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;dashed=1;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="665" width="390" height="90" />
+        </mxCell>
+        <mxCell id="204" value="204 | Face ball&#10;align_to_ball()&#10;Short turns; settled observations" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#fff5e6;strokeColor=#b7791f;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;dashed=1;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="815" width="390" height="90" />
+        </mxCell>
+        <mxCell id="205" value="205 | Close the gap&#10;approach_for_kick()&#10;Short pulses; no capture / dribbling" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#fff5e6;strokeColor=#b7791f;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;dashed=1;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="965" width="390" height="90" />
+        </mxCell>
+        <mxCell id="206" value="206 | Kick / short push&#10;execute_safe_push()&#10;Bounded timed motion; brake" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#fff5e6;strokeColor=#b7791f;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;dashed=1;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="1115" width="390" height="90" />
+        </mxCell>
+        <mxCell id="207" value="207 | Observe new ball position&#10;observe_ball_motion()&#10;Refresh ball estimate after the kick" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#fff5e6;strokeColor=#b7791f;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;dashed=1;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="390" y="1265" width="390" height="90" />
+        </mxCell>
+        <mxCell id="edge1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="200" target="201">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label1" value="Self-ID succeeds" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="310" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge2" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="201" target="202">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label2" value="Safe direction and route found" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="460" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge3" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="202" target="203">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label3" value="Heading within tolerance&#10;for 3 frames" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="610" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge4" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="203" target="204">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label4" value="Final waypoint reached; brake" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="760" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge5" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="204" target="205">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label5" value="Facing ball for 3 settled frames" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="910" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge6" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="205" target="206">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label6" value="Gap and kick line confirmed;&#10;swept path clear" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="1060" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge7" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="206" target="207">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label7" value="Push complete; brake" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="600.0" y="1210" width="330" height="50" />
+        </mxCell>
+        <mxCell id="edge8" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;dashed=1;" edge="1" parent="1" source="203" target="202">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="350" y="710.0" />
+              <mxPoint x="350" y="560.0" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="return1" value="Heading drifts /&#10;next waypoint" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=15;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="195" y="585" width="140" height="65" />
+        </mxCell>
+        <mxCell id="edge9" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;dashed=1;" edge="1" parent="1" source="205" target="204">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="350" y="1010.0" />
+              <mxPoint x="350" y="860.0" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="return2" value="Heading drifts" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=15;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="195" y="885" width="140" height="65" />
+        </mxCell>
+        <mxCell id="edge10" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;dashed=1;" edge="1" parent="1" source="207" target="201">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="65" y="1310.0" />
+              <mxPoint x="65" y="410.0" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="repeat" value="REPEAT&#10;Fresh ball estimate +&#10;cooldown completed&#10;-&gt; 201" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#fff5e6;strokeColor=#b7791f;fontColor=#142d4e;fontFamily=Helvetica;fontSize=17;spacing=12;dashed=1;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="85" y="1180" width="280" height="120" />
+        </mxCell>
+        <mxCell id="replan" value="REPLAN INTERRUPT&#10;From 202-205: ball moves,&#10;kick line changes or route blocks&#10;-&gt; brake and return to 201.&#10;&#10;No feasible kick: stay in 201&#10;with motors stopped." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="85" y="215" width="280" height="190" />
+        </mxCell>
+        <mxCell id="boundary" value="BOUNDARY PLANNING&#10;Choose an inward / tangential&#10;push if behind-ball point is unsafe.&#10;Check swept body footprint,&#10;stopping distance and margin.&#10;Never blindly clamp the target." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="980" y="215" width="340" height="170" />
+        </mxCell>
+        <mxCell id="recovery" value="GLOBAL GUARDS (PROPOSED)&#10;&#10;Missing / stale tracking -&gt; 290&#10;wait_for_tracking(): brake.&#10;3 fresh frames -&gt; 201;&#10;missing for 2 s -&gt; 299.&#10;&#10;Boundary risk -&gt; 291&#10;recover_inside(): brake;&#10;follow a clear inward route.&#10;Safely inside -&gt; 201;&#10;no route / timeout -&gt; 299.&#10;&#10;Fault / emergency -&gt; 299&#10;fault_stop(): brake and latch.&#10;Deliberate reset -&gt; 200.&#10;&#10;Priority: fault &gt; tracking&#10;&gt; boundary &gt; replanning." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="980" y="690" width="340" height="560" />
+        </mxCell>
+        <mxCell id="footer" value="Proposed helpers generalize the penalty functions to accept targets and kick directions.&#10;Update track_agents() every frame. Use timestamped actions; never block the camera loop.&#10;Calibrate position / heading tolerances; require 3 settled observations before kicking." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="30" y="1420" width="1290" height="140" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

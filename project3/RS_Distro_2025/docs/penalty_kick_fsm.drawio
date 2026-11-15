@@ -1,0 +1,84 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net">
+  <diagram id="penalty-main" name="Penalty Kick — Main Flow">
+    <mxGraphModel dx="1200" dy="1800" grid="1" gridSize="10" page="1" pageScale="1" pageWidth="1520" pageHeight="2200">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" vertex="1" value="Byte Squeezer — Penalty Kick: One Run-Up, One Strike" style="text;html=0;align=center;fontSize=26;fontStyle=1;">
+          <mxGeometry as="geometry" x="350" y="30" width="700" height="50" />
+        </mxCell>
+        <mxCell id="100" parent="1" vertex="1" value="100 | Initialize&#10;AI_main() / id_bot() — provided&#10;Determine our position, initial heading and field side&#10;Obtain the ball position when detected" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="110" width="700" height="130" />
+        </mxCell>
+        <mxCell id="101" parent="1" vertex="1" value="101 | Choose the run-up point&#10;choose_shot_point()&#10;Place marker target 45 cm behind the observed ball&#10;Check field margin and direct route clearance" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="320" width="700" height="130" />
+        </mxCell>
+        <mxCell id="102" parent="1" vertex="1" value="102 | Turn toward the run-up point&#10;turn_to_shot_point()&#10;Proportional turn: power 18–38, EV3 timer&#10;Brake within 12° for 2 frames, or already at target" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="530" width="700" height="130" />
+        </mxCell>
+        <mxCell id="103" parent="1" vertex="1" value="103 | Drive to the run-up point&#10;drive_to_shot_point()&#10;Steered, trimmed drive: power 24–65&#10;Brake within 3 cm; settle 0.20 s; check shooting line" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="740" width="700" height="130" />
+        </mxCell>
+        <mxCell id="104" parent="1" vertex="1" value="104 | Aim from a distance&#10;align_shot()&#10;Fast coarse turns, then 60 ms fine corrections&#10;80 ms settling; heading within 6° for 2 frames" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="950" width="700" height="130" />
+        </mxCell>
+        <mxCell id="106" parent="1" vertex="1" value="106 | Accelerate, strike once, brake&#10;execute_shot()&#10;Power 40 → 100 in 0.30 s; left:right trim 77:100&#10;Straight final 8 cm; stop at original contact location" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="1370.0" width="700" height="130" />
+        </mxCell>
+        <mxCell id="107" parent="1" vertex="1" value="107 | Terminal stop&#10;BT_all_stop(1)&#10;Let the ball roll freely; observe the result manually&#10;No chasing, no retry; manual reset starts a new attempt" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="1580.0" width="700" height="130" />
+        </mxCell>
+        <mxCell id="e0" parent="1" edge="1" source="100" target="101" value="Identification complete; position, heading and side established" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e1" parent="1" edge="1" source="101" target="102" value="Valid target and clear direct route; otherwise stay stopped in 101" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e2" parent="1" edge="1" source="102" target="103" value="Within 12° for 2 frames, or already within 3 cm of target" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e3" parent="1" edge="1" source="103" target="104" value="Within 3 cm; stopped for 0.20 s&#10;Shooting-line error ≤8° for 2 frames" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e4" parent="1" edge="1" source="104" target="105" value="Heading to ball ≤6° for 2 settled frames" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e5" parent="1" edge="1" source="106" target="107" value="Ball moves near contact, contact/braking point reached,&#10;or motor lease expires → brake and latch completion" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="realign" parent="1" edge="1" source="103" target="102" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;exitX=1;exitY=0.5;entryX=1;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1200" y="805" />
+              <mxPoint x="1200" y="595" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="realign_text" parent="1" vertex="1" value="While travelling to the run-up point:&#10;heading error &gt;24° → brake and return to 102" style="text;html=0;whiteSpace=wrap;align=left;verticalAlign=middle;fontSize=16;fontColor=#b85450;fillColor=#ffffff;">
+          <mxGeometry as="geometry" x="1220" y="650" width="280" height="100" />
+        </mxCell>
+        <mxCell id="105" parent="1" vertex="1" value="105 | Start the run-up&#10;approach_ball() → execute_shot()&#10;Validate line and ≥18 cm free travel; freeze ball position&#10;Latch this attempt and start moving immediately" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="1160" width="700" height="130" />
+        </mxCell>
+        <mxCell id="approach_ready" parent="1" edge="1" source="105" target="106" value="Launch accepted; keep the SAME motion into 106&#10;No near-ball creep and no extra stop" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="approach_realign" parent="1" edge="1" source="105" target="104" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;exitX=1;exitY=0.5;entryX=1;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1200" y="1225" />
+              <mxPoint x="1200" y="1015" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="approach_realign_text" parent="1" vertex="1" value="Before launch only:&#10;heading error &gt;6° → return to 104" style="text;html=0;whiteSpace=wrap;align=left;verticalAlign=middle;fontSize=16;fontColor=#b85450;fillColor=#ffffff;">
+          <mxGeometry as="geometry" x="1220" y="1070" width="280" height="100" />
+        </mxCell>
+        <mxCell id="shot_line_note" value="Single attempt: after launch, stopping is permanent until manual AI reset.&#10;Tracking, geometry, timeout or motor fault → brake and latch in the current state.&#10;Motor timers actively brake on EV3; near-contact timers use the ORIGINAL ball position.&#10;Speed, footprint and brake lead require physical calibration; no automatic goal detection." style="text;html=0;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=16;" vertex="1" parent="1">
+          <mxGeometry x="330" y="1790" width="800" height="150" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

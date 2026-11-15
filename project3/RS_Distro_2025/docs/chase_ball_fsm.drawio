@@ -1,0 +1,98 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net">
+  <diagram id="chase-main" name="Chase the Ball — Main Flow">
+    <mxGraphModel dx="1200" dy="1800" grid="1" gridSize="10" page="1" pageScale="1" pageWidth="1520" pageHeight="2200">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" vertex="1" value="Byte Squeezer — Chase the Ball Main Flow" style="text;html=0;align=center;fontSize=26;fontStyle=1;">
+          <mxGeometry as="geometry" x="350" y="30" width="700" height="50" />
+        </mxCell>
+        <mxCell id="200" parent="1" vertex="1" value="200 | Initialize&#10;AI_main() / id_bot() — provided&#10;Determine our position and initial heading&#10;Obtain the current ball position" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="110" width="700" height="130" />
+        </mxCell>
+        <mxCell id="201" parent="1" vertex="1" value="201 | Choose the next kick point&#10;plan_chase_kick()&#10;Choose a safe kick direction and a point behind the ball&#10;Plan an in-field route around the ball" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="320" width="700" height="130" />
+        </mxCell>
+        <mxCell id="202" parent="1" vertex="1" value="202 | Turn toward the next waypoint&#10;turn_to_waypoint()&#10;Rotate slowly toward the planned waypoint&#10;Stop turning when heading error is within 8°" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="530" width="700" height="130" />
+        </mxCell>
+        <mxCell id="203" parent="1" vertex="1" value="203 | Drive to the kick point&#10;drive_to_waypoint()&#10;Follow the route; slow down near each waypoint&#10;Brake within 1.5 cm of the final point and check the kick line" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="740" width="700" height="130" />
+        </mxCell>
+        <mxCell id="204" parent="1" vertex="1" value="204 | Align with the ball&#10;align_to_ball()&#10;Turn toward the ball using short timed pulses&#10;Brake and observe between pulses; repeat until aligned" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="950" width="700" height="130" />
+        </mxCell>
+        <mxCell id="206" parent="1" vertex="1" value="206 | Kick the ball&#10;execute_safe_push()&#10;Recheck the kick line and clearance ahead&#10;Make one bounded timed push, then brake" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="1370.0" width="700" height="130" />
+        </mxCell>
+        <mxCell id="207" parent="1" vertex="1" value="207 | Observe the ball&#10;observe_ball_motion()&#10;Remain stopped during the cooldown&#10;Update the ball position and motion estimate" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="1580.0" width="700" height="130" />
+        </mxCell>
+        <mxCell id="e0" parent="1" edge="1" source="200" target="201" value="Our position and heading are known&#10;The current ball position is confirmed" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e1" parent="1" edge="1" source="201" target="202" value="A safe kick direction, behind-ball point and route are selected" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e2" parent="1" edge="1" source="202" target="203" value="Heading error to the next waypoint is within 8°&#10;for 3 consecutive frames" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e3" parent="1" edge="1" source="203" target="204" value="Final point reached within 1.5 cm; robot stopped&#10;Kick-line error ≤ 5° for 3 settled frames" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e4" parent="1" edge="1" source="204" target="205" value="Heading error to the ball is within 3°&#10;for 3 consecutive settled frames" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e5" parent="1" edge="1" source="206" target="207" value="The timed push is complete and our robot has stopped" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="retry" parent="1" edge="1" source="207" target="201" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="180" y="1645" />
+              <mxPoint x="180" y="385" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="retry_text" parent="1" vertex="1" value="Cooldown complete; fresh ball position confirmed&#10;Return to 201 to chase and kick again" style="text;html=0;whiteSpace=wrap;align=center;fontSize=18;fontColor=#b85450;fillColor=#ffffff;">
+          <mxGeometry as="geometry" x="30" y="850" width="300" height="90" />
+        </mxCell>
+        <mxCell id="realign" parent="1" edge="1" source="203" target="202" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;exitX=1;exitY=0.5;entryX=1;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1200" y="805" />
+              <mxPoint x="1200" y="595" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="realign_text" parent="1" vertex="1" value="Next waypoint reached, or&#10;heading error exceeds 18°&#10;while still travelling" style="text;html=0;whiteSpace=wrap;align=left;verticalAlign=middle;fontSize=16;fontColor=#b85450;fillColor=#ffffff;">
+          <mxGeometry as="geometry" x="1220" y="650" width="280" height="100" />
+        </mxCell>
+        <mxCell id="205" parent="1" vertex="1" value="205 | Approach the ball&#10;approach_for_kick()&#10;Move slowly in short pulses; brake and check after each pulse&#10;Aim for a 3 cm gap between the crossbar and ball" style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="380" y="1160" width="700" height="130" />
+        </mxCell>
+        <mxCell id="approach_ready" parent="1" edge="1" source="205" target="206" value="Crossbar gap 1.5–3.5 cm; heading error ≤ 3°&#10;Kick-line error ≤ 5° for 3 settled frames; push path clear" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="approach_realign" parent="1" edge="1" source="205" target="204" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;exitX=1;exitY=0.5;entryX=1;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1200" y="1225" />
+              <mxPoint x="1200" y="1015" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="approach_realign_text" parent="1" vertex="1" value="Heading error to the ball exceeds 3°" style="text;html=0;whiteSpace=wrap;align=left;verticalAlign=middle;fontSize=16;fontColor=#b85450;fillColor=#ffffff;">
+          <mxGeometry as="geometry" x="1220" y="1070" width="280" height="100" />
+        </mxCell>
+        <mxCell id="shot_line_note" value="Mode 2 design: states 201–207 are proposed; initialization is provided.&#10;Kick-line error: angle between robot → ball and the selected kick direction.&#10;Repeat the cycle until stopped; do not capture or carry the ball." style="text;html=0;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=16;" vertex="1" parent="1">
+          <mxGeometry x="230" y="1780" width="1000" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="guards_note" value="Before a kick: if the ball moves significantly or the route / kick line becomes invalid, brake and return to 201.&#10;If no safe kick is available, remain stopped in 201 and replan. Near a border, choose an inward kick direction.&#10;Missing tracking or unsafe body clearance: brake; resume at 201 only after tracking and a safe route are confirmed.&#10;Motor / timing fault: brake and hold until reset. Check the whole robot footprint and the stopping distance." style="text;html=0;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=16;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="170" y="1910" width="1120" height="140" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

@@ -28,6 +28,8 @@
   EV3 Version 2.0 - Updated Jul. 2022 - F. Estrada
 ***************************************************************************/
 
+#include <math.h>
+#include <time.h>
 #include "roboAI.h"			// <--- Look at this header file!
 extern int sx;              // Get access to the image size from the imageCapture module
 extern int sy;
@@ -713,7 +715,7 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
   if ((ai->st.state%100)!=0)	  // The id_bot() routine will change the AI state to initial state + 1
   {				                 // if robot identification is successful.
       
-   if (ai->st.self->cx>=512) ai->st.side=1; else ai->st.side=0;         // This sets the side the bot thinks as its own side 0->left, 1->right
+   if (ai->st.self->cx>=sx/2.0) ai->st.side=1; else ai->st.side=0;         // This sets the side the bot thinks as its own side 0->left, 1->right
    BT_all_stop(0);
    
    fprintf(stderr,"Self-ID complete. Current position: (%f,%f), current heading: [%f, %f], blob direction=[%f, %f], AI state=%d\n",ai->st.self->cx,ai->st.self->cy,ai->st.smx,ai->st.smy,ai->st.sdx,ai->st.sdy,ai->st.state);
@@ -733,6 +735,7 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
        }
        old_dx=ai->st.sdx;
        old_dy=ai->st.sdy;
+       if (ai->st.state==201) reset_chase(ai);
    }
   
    if (ai->st.opp!=NULL)
@@ -774,7 +777,89 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
    the bot is supposed to be doing.
   *****************************************************************************/
 //  fprintf(stderr,"Just trackin'!\n");	// bot, opponent, and ball.
-//  track_agents(ai,blobs);		// Currently, does nothing but endlessly track
+  track_agents(ai,blobs); // Refresh detections once per camera frame.
+  if (ai->st.state>=201 && ai->st.state<=299)
+  {
+   run_chase(ai);
+   return;
+  }
+  switch (ai->st.state)
+  {
+   case 101:
+    BT_all_stop(1);
+    if (choose_shot_point(ai))
+    {
+     ai->st.shot_started=0;
+     ai->st.shot_fault=0;
+     ai->st.shot_until=0;
+     ai->st.turn_heading_x=old_dx;
+     ai->st.turn_heading_y=old_dy;
+     ai->st.turn_started_at=0;
+     ai->st.turn_aligned_frames=0;
+     ai->st.turn_fault=0;
+     ai->st.drive_started_at=0;
+     ai->st.drive_fault=0;
+     ai->st.arrival_until=0;
+     ai->st.arrival_frames=0;
+     ai->st.state=102;
+    }
+    break;
+   case 102:
+    if (turn_to_shot_point(ai)==1) ai->st.state=103;
+    break;
+   case 103:
+   {
+    const int result=drive_to_shot_point(ai);
+    if (result==1)
+    {
+     ai->st.turn_started_at=0;
+     ai->st.turn_aligned_frames=0;
+     ai->st.turn_fault=0;
+     ai->st.state=104;
+    }
+    else if (result==2)
+    {
+     ai->st.turn_started_at=0;
+     ai->st.turn_aligned_frames=0;
+     ai->st.turn_fault=0;
+     ai->st.state=102;
+    }
+    break;
+   }
+   case 104:
+    if (align_shot(ai)==1)
+    {
+     ai->st.approach_phase=0;
+     ai->st.approach_frames=0;
+     ai->st.approach_fault=0;
+     ai->st.approach_until=0;
+     ai->st.state=105;
+    }
+    break;
+   case 105:
+   {
+    const int result=approach_ball(ai);
+    if (result==1)
+    {
+     ai->st.state=106; // Keep the same run-up; never clear the one-shot latch.
+    }
+    else if (result==2)
+    {
+     ai->st.turn_started_at=0;
+     ai->st.turn_aligned_frames=0;
+     ai->st.turn_fault=0;
+     ai->st.state=104;
+    }
+    break;
+   }
+   case 106:
+    if (execute_shot(ai)==1) ai->st.state=107;
+    break;
+   case 107:
+    // Terminal one-shot hold. Only a manual AI reset permits another attempt.
+    BT_all_stop(1);
+    break;
+  }
  }
 
 }
@@ -794,3 +879,810 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
 **********************************************************************************/
 
 
+
+/* Compare robot-to-ball with ball-to-opponent-goal in physical coordinates.
+ * This checks position on the shooting line, independently of marker heading.
+ * Return 1 within tolerance, 0 misaligned, -1 unavailable geometry.
+ */
+int check_shot_line(struct RoboAI *ai, const char *stage)
+{
+ if (!ai || !ai->st.selfID || !ai->st.ballID || !ai->st.self ||
+     !ai->st.ball || sx<=2 || sy<=2 || (ai->st.side!=0 && ai->st.side!=1)) return -1;
+ const double kx=FIELD_LENGTH_CM/(sx-2.0), ky=FIELD_WIDTH_CM/(sy-2.0);
+ const double bx=(ai->st.ball->cx-1)*kx, by=(ai->st.ball->cy-1)*ky;
+ const double rx=(ai->st.self->cx-1)*kx, ry=(ai->st.self->cy-1)*ky;
+ const double ux=bx-rx, uy=by-ry;
+ const double vx=(ai->st.side==0 ? FIELD_LENGTH_CM : 0)-bx;
+ const double vy=FIELD_WIDTH_CM/2.0-by;
+ const double a=hypot(ux,uy), b=hypot(vx,vy);
+ if (!isfinite(a) || !isfinite(b) || a<1e-6 || b<1e-6) return -1;
+ const double error=atan2(ux*vy-uy*vx,ux*vx+uy*vy)*180.0/3.141592653589793;
+ const double offset=fabs(ux*vy-uy*vx)/b;
+ fprintf(stderr,"Shot line [%s]: angle %.2f deg, lateral offset %.2f cm.\n",stage,error,offset);
+ return fabs(error)<=SHOT_LINE_TOLERANCE_DEG ? 1 : 0;
+}
+
+/* Penalty-only helpers. Heading is signed using the previous marker axis;
+ * the original identification routine remains the source of the initial sign.
+ */
+static double penalty_clock(void)
+{
+ struct timespec t;
+ if (clock_gettime(CLOCK_MONOTONIC,&t)!=0) return -1;
+ return t.tv_sec+t.tv_nsec/1e9;
+}
+static double penalty_clip(double x,double lo,double hi)
+{ return fmax(lo,fmin(hi,x)); }
+static double penalty_angle(double hx,double hy,double dx,double dy)
+{ return atan2(hx*dy-hy*dx,hx*dx+hy*dy)*180.0/3.141592653589793; }
+static int penalty_heading(struct RoboAI *ai,double *hx,double *hy)
+{
+ double x=ai->st.sdx,y=ai->st.sdy;
+ if (!isfinite(x)||!isfinite(y)||hypot(x,y)<1e-6 ||
+     !isfinite(ai->st.turn_heading_x)||!isfinite(ai->st.turn_heading_y)||
+     hypot(ai->st.turn_heading_x,ai->st.turn_heading_y)<1e-6) return 0;
+ if (x*ai->st.turn_heading_x+y*ai->st.turn_heading_y<0) {x=-x;y=-y;}
+ ai->st.turn_heading_x=x; ai->st.turn_heading_y=y;
+ x*=FIELD_LENGTH_CM/(sx-2.0); y*=FIELD_WIDTH_CM/(sy-2.0);
+ const double n=hypot(x,y); *hx=x/n; *hy=y/n;
+ return 1;
+}
+static int penalty_inside(double x,double y)
+{
+ const double m=PENALTY_BODY_RADIUS_CM+PENALTY_CLEARANCE_CM;
+ return isfinite(x)&&isfinite(y)&&x>=m&&x<=FIELD_LENGTH_CM-m&&
+        y>=m&&y<=FIELD_WIDTH_CM-m;
+}
+static double penalty_segment_distance(double ax,double ay,double bx,double by,
+                                       double px,double py)
+{
+ const double dx=bx-ax,dy=by-ay,n=dx*dx+dy*dy;
+ const double t=n>1e-9?penalty_clip(((px-ax)*dx+(py-ay)*dy)/n,0,1):0;
+ return hypot(px-ax-t*dx,py-ay-t*dy);
+}
+static int penalty_tracking(struct RoboAI *ai)
+{
+ if (!ai||sx<=2||sy<=2||!ai->st.selfID||!ai->st.ballID||
+     !ai->st.self||!ai->st.ball) return 0;
+ const double kx=FIELD_LENGTH_CM/(sx-2.0),ky=FIELD_WIDTH_CM/(sy-2.0);
+ const double bx=(ai->st.ball->cx-1)*kx,by=(ai->st.ball->cy-1)*ky;
+ return penalty_inside((ai->st.self->cx-1)*kx,(ai->st.self->cy-1)*ky)&&
+        isfinite(bx)&&isfinite(by)&&bx>=0&&bx<=FIELD_LENGTH_CM&&
+        by>=0&&by<=FIELD_WIDTH_CM;
+}
+static int penalty_plan_current(struct RoboAI *ai)
+{
+ if (!penalty_tracking(ai)) return 0;
+ return hypot((ai->st.ball->cx-1)*FIELD_LENGTH_CM/(sx-2.0)-ai->st.penalty.planned_bx,
+              (ai->st.ball->cy-1)*FIELD_WIDTH_CM/(sy-2.0)-ai->st.penalty.planned_by)
+        <=PENALTY_BALL_PLAN_DRIFT_CM;
+}
+static int penalty_turn(struct RoboAI *ai,double error,int duration)
+{
+ (void)ai;
+ int power=(int)lround(penalty_clip(PENALTY_TURN_KP*fabs(error),
+                                  PENALTY_TURN_MIN_POWER,PENALTY_TURN_MAX_POWER));
+ if (error<0) power=-power;
+ return BT_timed_motor_pair(LEFT_MOTOR,power,RIGHT_MOTOR,-power,duration);
+}
+static int penalty_forward(double base,double steer,int duration)
+{
+ // Apply the measured left/right trim at every forward power. Allocate
+ // steering headroom before trim, so saturation never erases the correction.
+ const double l=penalty_clip(base+steer,0,100)*SHOT_LEFT_POWER/100.0;
+ const double r=penalty_clip(base-steer,0,100)*SHOT_RIGHT_POWER/100.0;
+ return BT_timed_motor_pair(LEFT_MOTOR,(int)lround(l),RIGHT_MOTOR,(int)lround(r),duration);
+}
+
+/* State 101: choose a point PENALTY_RUNUP_CM behind the ball, away from goal centre.
+ * Requires the field corners to have been calibrated. getH() maps those
+ * corners to (1,1)..(sx-1,sy-1), so the physical spans are sx-2 and sy-2.
+ * Normalize in centimetres, not pixels: the two image scales can differ.
+ * This checks a direct route with a circular footprint; blocked routes wait.
+ * A detour planner is not implemented in penalty mode.
+ */
+int choose_shot_point(struct RoboAI *ai)
+{
+ if (ai==NULL) return 0;
+ ai->st.shot_point_valid=0;
+ ai->DPhead=clearDP(ai->DPhead);
+ if (!ai->st.selfID || ai->st.self==NULL ||
+     !ai->st.ballID || ai->st.ball==NULL || sx<=2 || sy<=2 ||
+     (ai->st.side!=0 && ai->st.side!=1)) return 0;
+
+ const double cm_per_x=FIELD_LENGTH_CM/(sx-2.0);
+ const double cm_per_y=FIELD_WIDTH_CM/(sy-2.0);
+ const double ball_x=(ai->st.ball->cx-1.0)*cm_per_x;
+ const double ball_y=(ai->st.ball->cy-1.0)*cm_per_y;
+ const double goal_x=(ai->st.side==0) ? FIELD_LENGTH_CM : 0.0;
+ const double goal_y=FIELD_WIDTH_CM/2.0;
+ const double dx=goal_x-ball_x;
+ const double dy=goal_y-ball_y;
+ const double distance=hypot(dx,dy);
+ if (!isfinite(distance) || distance<1e-6 ||
+     ball_x<0 || ball_x>FIELD_LENGTH_CM ||
+     ball_y<0 || ball_y>FIELD_WIDTH_CM) return 0;
+
+ const double target_x=ball_x-PENALTY_RUNUP_CM*dx/distance;
+ const double target_y=ball_y-PENALTY_RUNUP_CM*dy/distance;
+ // Do not silently move an out-of-field target: that would change shot alignment.
+ // Check the whole marker-centred footprint and direct route below.
+ if (target_x<0 || target_x>FIELD_LENGTH_CM ||
+     target_y<0 || target_y>FIELD_WIDTH_CM) return 0;
+
+ const double rx=(ai->st.self->cx-1)*cm_per_x;
+ const double ry=(ai->st.self->cy-1)*cm_per_y;
+ if (!penalty_inside(rx,ry)||!penalty_inside(target_x,target_y) ||
+     penalty_segment_distance(rx,ry,target_x,target_y,ball_x,ball_y)<
+       PENALTY_BODY_RADIUS_CM+BALL_RADIUS_CM+PENALTY_CLEARANCE_CM) {
+  fprintf(stderr,"Penalty staging route blocked/too close to ball or border; staying in 101.\n");
+  return 0;
+ }
+ memset(&ai->st.penalty,0,sizeof(ai->st.penalty));
+ ai->st.penalty.planned_bx=ball_x; ai->st.penalty.planned_by=ball_y;
+ ai->st.shot_point_x=1.0+target_x/cm_per_x;
+ ai->st.shot_point_y=1.0+target_y/cm_per_y;
+ ai->st.shot_point_valid=1;
+ ai->DPhead=addCross(ai->DPhead,(int)lround(ai->st.shot_point_x),
+                    (int)lround(ai->st.shot_point_y),12,255,255,255);
+ fprintf(stderr,"Shot point: (%.1f, %.1f) pixels; %.1f cm behind ball\n",
+         ai->st.shot_point_x,ai->st.shot_point_y,PENALTY_RUNUP_CM);
+ return 1;
+}
+
+/* State 102: turn in place toward the selected point, once per camera frame.
+ * Image y increases downward, so positive signed error means clockwise.
+ * Resolve the marker axis's 180-degree ambiguity using the previous heading,
+ * initially supplied by the teacher's self-ID routine. This assumes a fixed
+ * elongated marker and less than 90 degrees of rotation between frames.
+ * Return 1 after CONFIRM_FRAMES aligned frames, 0 while turning, -1 on a latched fault.
+ * Reset the AI ('r') after a fault; do not resume with an uncertain heading.
+ */
+int turn_to_shot_point(struct RoboAI *ai)
+{
+ if (ai==NULL) { BT_all_stop(1); return -1; }
+ if (ai->st.turn_fault) { BT_all_stop(1); return -1; }
+ struct timespec now;
+ if (clock_gettime(CLOCK_MONOTONIC,&now)!=0)
+ {
+  ai->st.turn_fault=1;
+  BT_all_stop(1);
+  return -1;
+ }
+ const double seconds=now.tv_sec+now.tv_nsec/1e9;
+ if (ai->st.turn_started_at==0) ai->st.turn_started_at=seconds;
+ if (!penalty_plan_current(ai) || !ai->st.shot_point_valid || !ai->st.selfID || ai->st.self==NULL ||
+     sx<=2 || sy<=2 || seconds-ai->st.turn_started_at>8.0)
+ {
+  fprintf(stderr,"Turn stopped: missing detection/target or 8-second timeout. Reset AI to retry.\n");
+  ai->st.turn_fault=1;
+  BT_all_stop(1);
+  return -1;
+ }
+ double hx=ai->st.sdx, hy=ai->st.sdy;
+ const double previous_length=hypot(ai->st.turn_heading_x,ai->st.turn_heading_y);
+ const double heading_length=hypot(hx,hy);
+ const double scale_x=FIELD_LENGTH_CM/(sx-2.0);
+ const double scale_y=FIELD_WIDTH_CM/(sy-2.0);
+ const double tx=(ai->st.shot_point_x-ai->st.self->cx)*scale_x;
+ const double ty=(ai->st.shot_point_y-ai->st.self->cy)*scale_y;
+ const double target_distance=hypot(tx,ty);
+ if (isfinite(target_distance) && target_distance<=TARGET_ARRIVAL_CM) {
+  BT_all_stop(1); return 1; // Already at staging; no atan2(0,0).
+ }
+ if (!isfinite(heading_length) || heading_length<1e-6 ||
+     !isfinite(previous_length) || previous_length<1e-6 ||
+     !isfinite(target_distance) || target_distance<1e-6)
+ {
+  ai->st.turn_fault=1;
+  BT_all_stop(1);
+  fprintf(stderr,"Turn stopped: direction cannot be determined. Reset AI to retry.\n");
+  return -1;
+ }
+ if (hx*ai->st.turn_heading_x+hy*ai->st.turn_heading_y<0)
+ { hx=-hx; hy=-hy; }
+ ai->st.turn_heading_x=hx;
+ ai->st.turn_heading_y=hy;
+ // Compare both directions in physical coordinates, not stretched pixels.
+ hx*=scale_x;
+ hy*=scale_y;
+ const double error=atan2(hx*ty-hy*tx,hx*tx+hy*ty);
+ if (fabs(error)<=TARGET_HEADING_TOLERANCE_DEG*3.141592653589793/180.0)
+ {
+  BT_all_stop(1);
+  ai->st.turn_aligned_frames++;
+  if (ai->st.turn_aligned_frames>=CONFIRM_FRAMES)
+  {
+   fprintf(stderr,"Turn aligned: configured heading tolerance confirmed. Entering state 103.\n");
+   return 1;
+  }
+  return 0;
+ }
+ ai->st.turn_aligned_frames=0;
+ if (penalty_turn(ai,error*180.0/3.141592653589793,PENALTY_COMMAND_MS)!=0)
+ {
+  ai->st.turn_fault=1;
+  BT_all_stop(1);
+  fprintf(stderr,"Turn stopped: motor command failed. Reset AI to retry.\n");
+  return -1;
+ }
+ return 0;
+}
+
+/* State 103: move the tracked marker centre toward the selected shot point.
+ * Called once per camera frame. Distances are measured in physical cm.
+ * Return 0 while driving, 1 on arrival, 2 to re-align in 102, -1 on a
+ * latched fault. Stop before every transition. Preserve heading continuity
+ * when returning to 102; do not reuse the initial self-ID heading.
+ * The 20-second limit spans re-alignment retries and is checked per frame.
+ */
+int drive_to_shot_point(struct RoboAI *ai)
+{
+ if (ai==NULL) { BT_all_stop(1); return -1; }
+ if (ai->st.drive_fault) { BT_all_stop(1); return -1; }
+ struct timespec now;
+ if (clock_gettime(CLOCK_MONOTONIC,&now)!=0)
+ {
+  ai->st.drive_fault=1;
+  BT_all_stop(1);
+  return -1;
+ }
+ const double seconds=now.tv_sec+now.tv_nsec/1e9;
+ if (ai->st.drive_started_at==0) ai->st.drive_started_at=seconds;
+ if (!penalty_plan_current(ai) || !ai->st.shot_point_valid || !ai->st.selfID || ai->st.self==NULL ||
+     sx<=2 || sy<=2 || seconds-ai->st.drive_started_at>20.0)
+ {
+  ai->st.drive_fault=1;
+  BT_all_stop(1);
+  fprintf(stderr,"Drive stopped: missing detection/target or 20-second timeout. Reset AI to retry.\n");
+  return -1;
+ }
+ const double scale_x=FIELD_LENGTH_CM/(sx-2.0);
+ const double scale_y=FIELD_WIDTH_CM/(sy-2.0);
+ const double tx=(ai->st.shot_point_x-ai->st.self->cx)*scale_x;
+ const double ty=(ai->st.shot_point_y-ai->st.self->cy)*scale_y;
+ const double distance=hypot(tx,ty);
+ double hx=ai->st.sdx, hy=ai->st.sdy;
+ const double heading_length=hypot(hx,hy);
+ const double previous_length=hypot(ai->st.turn_heading_x,ai->st.turn_heading_y);
+ if (!isfinite(distance) || !isfinite(heading_length) || heading_length<1e-6 ||
+     !isfinite(previous_length) || previous_length<1e-6)
+ {
+  ai->st.drive_fault=1;
+  BT_all_stop(1);
+  fprintf(stderr,"Drive stopped: position or heading cannot be determined. Reset AI to retry.\n");
+  return -1;
+ }
+ if (hx*ai->st.turn_heading_x+hy*ai->st.turn_heading_y<0)
+ { hx=-hx; hy=-hy; }
+ ai->st.turn_heading_x=hx;
+ ai->st.turn_heading_y=hy;
+ // Arrival takes priority: at the target there is no useful target direction.
+ if (distance<=TARGET_ARRIVAL_CM)
+ {
+  BT_all_stop(1);
+  if (ai->st.arrival_until==0) { ai->st.arrival_until=seconds+ARRIVAL_SETTLE_SEC; return 0; }
+  if (seconds<ai->st.arrival_until) return 0;
+  if (check_shot_line(ai,"103 arrival")!=1)
+  {
+   ai->st.drive_fault=1;
+   fprintf(stderr,"State 103 stopped: robot, ball and goal not aligned or tracking unavailable. Reset AI to reposition.\n");
+   return -1;
+  }
+  if (++ai->st.arrival_frames<CONFIRM_FRAMES) return 0;
+  fprintf(stderr,"Shot point reached: %.2f cm away. Entering state 104 for shot alignment.\n",distance);
+  return 1;
+ }
+ ai->st.arrival_until=0;
+ ai->st.arrival_frames=0;
+ hx*=scale_x;
+ hy*=scale_y;
+ const double error=atan2(hx*ty-hy*tx,hx*tx+hy*ty);
+ if (fabs(error)>DRIVE_REALIGN_DEG*3.141592653589793/180.0)
+ {
+  BT_all_stop(1);
+  fprintf(stderr,"Drive paused: heading error %.1f degrees; return to state 102.\n",error*180.0/3.141592653589793);
+  return 2;
+ }
+ const double blend=penalty_clip((distance-TARGET_ARRIVAL_CM)/15.0,0,1);
+ const double power=PENALTY_DRIVE_NEAR_POWER+
+                    blend*(PENALTY_DRIVE_FAST_POWER-PENALTY_DRIVE_NEAR_POWER);
+ const double steer=penalty_clip(PENALTY_STEER_KP*error*180.0/3.141592653589793,
+                                 -PENALTY_STEER_MAX,PENALTY_STEER_MAX);
+ const double hlen=hypot(hx,hy);
+ const double rx=(ai->st.self->cx-1)*scale_x,ry=(ai->st.self->cy-1)*scale_y;
+ // Shorten the lease near the waypoint to avoid a full fast frame of overshoot.
+ const int ms=(int)penalty_clip(1000*fmax(0.5,distance-TARGET_ARRIVAL_CM)/
+                               PENALTY_MAX_SPEED_CM_S,1,PENALTY_COMMAND_MS);
+ const double reach=PENALTY_MAX_SPEED_CM_S*ms/1000.0;
+ const double ex=rx+reach*hx/hlen,ey=ry+reach*hy/hlen;
+ const double bx=(ai->st.ball->cx-1)*scale_x,by=(ai->st.ball->cy-1)*scale_y;
+ if (!penalty_inside(ex,ey)||penalty_segment_distance(rx,ry,ex,ey,bx,by)<
+       PENALTY_BODY_RADIUS_CM+BALL_RADIUS_CM+PENALTY_CLEARANCE_CM) {
+  ai->st.drive_fault=1; BT_all_stop(1);
+  fprintf(stderr,"Penalty positioning stopped: path too close to ball/border.\n");
+  return -1;
+ }
+ if (penalty_forward(power,steer,ms)!=0)
+ {
+  ai->st.drive_fault=1;
+  BT_all_stop(1);
+  fprintf(stderr,"Drive stopped: motor command failed. Reset AI to retry.\n");
+  return -1;
+ }
+ return 0;
+}
+
+/* State 104: coarse proportional turns run continuously at 18..38 power.
+ * Near alignment use 60 ms corrections and an 80 ms settling interval. This
+ * retains settled confirmation without pausing after every large turn.
+ */
+int align_shot(struct RoboAI *ai)
+{
+ if (!ai) {BT_all_stop(1);return -1;}
+ { // Local scope permits the shared failure label in C and C++.
+ double now=penalty_clock(),hx,hy;
+ if (ai->st.turn_fault || now<0 || !penalty_plan_current(ai) ||
+     !penalty_heading(ai,&hx,&hy)) goto failed;
+ if (ai->st.turn_started_at==0) {
+  ai->st.turn_started_at=now;
+  ai->st.shot_turn_phase=2;
+  ai->st.shot_phase_until=now+PENALTY_AIM_SETTLE_SEC;
+ }
+ if (now-ai->st.turn_started_at>12.0) goto failed;
+ if (ai->st.shot_turn_phase==1) {
+  if (now<ai->st.shot_phase_until) return 0;
+  BT_all_stop(1);ai->st.shot_turn_phase=2;
+  ai->st.shot_phase_until=now+PENALTY_AIM_SETTLE_SEC;return 0;
+ }
+ if (ai->st.shot_turn_phase==2) {
+  BT_all_stop(1);
+  if (now<ai->st.shot_phase_until) return 0;
+  ai->st.shot_turn_phase=0;
+ }
+ const double dx=(ai->st.ball->cx-ai->st.self->cx)*FIELD_LENGTH_CM/(sx-2.0);
+ const double dy=(ai->st.ball->cy-ai->st.self->cy)*FIELD_WIDTH_CM/(sy-2.0);
+ const double error=penalty_angle(hx,hy,dx,dy);
+ if (ai->st.shot_turn_phase==3 && fabs(error)<=PENALTY_AIM_FINE_DEG) {
+  BT_all_stop(1);ai->st.shot_turn_phase=2;
+  ai->st.shot_phase_until=now+PENALTY_AIM_SETTLE_SEC;return 0;
+ }
+ if (fabs(error)<=BALL_ALIGN_TOLERANCE_DEG) {
+  BT_all_stop(1);
+  if (++ai->st.turn_aligned_frames>=CONFIRM_FRAMES) {
+   fprintf(stderr,"Penalty aimed from distance: %.2f deg; ready for run-up.\n",error);
+   return 1;
+  }
+  return 0;
+ }
+ ai->st.turn_aligned_frames=0;
+ const int fine=fabs(error)<=PENALTY_AIM_FINE_DEG;
+ const int ms=fine?PENALTY_AIM_PULSE_MS:PENALTY_COMMAND_MS;
+ if (penalty_turn(ai,error,ms)!=0) goto failed;
+ ai->st.shot_turn_phase=fine?1:3;
+ ai->st.shot_phase_until=now+ms/1000.0;
+ return 0;
+ }
+failed:
+ ai->st.turn_fault=1;BT_all_stop(1);
+ fprintf(stderr,"Penalty aim stopped: tracking/plan/timeout/command fault; reset required.\n");
+ return -1;
+}
+
+/* State 105 now validates and LAUNCHES the run-up from the staging point.
+ * There is no creep to the ball and no stop between 105 and 106.
+ * Return 2 only before launch if heading needs another settled correction.
+ */
+int approach_ball(struct RoboAI *ai)
+{
+ double hx,hy;
+ if (!ai) {BT_all_stop(1);return -1;}
+ { // Exit this scope on failure; compatible with the supplied g++ build.
+ if (ai->st.approach_fault || !penalty_plan_current(ai) ||
+     !penalty_heading(ai,&hx,&hy)) goto failed;
+ const double dx=(ai->st.ball->cx-ai->st.self->cx)*FIELD_LENGTH_CM/(sx-2.0);
+ const double dy=(ai->st.ball->cy-ai->st.self->cy)*FIELD_WIDTH_CM/(sy-2.0);
+ if (fabs(penalty_angle(hx,hy,dx,dy))>BALL_ALIGN_TOLERANCE_DEG) {
+  BT_all_stop(1);return 2;
+ }
+ if (execute_shot(ai)<0) goto failed;
+ return 1;
+ }
+failed:
+ ai->st.approach_fault=1;BT_all_stop(1);return -1;
+}
+
+static int penalty_finish(struct RoboAI *ai,const char *reason)
+{
+ ai->st.penalty.finished=1;
+ BT_all_stop(1);
+ fprintf(stderr,"Penalty stopped: %s. Holding; no second kick.\n",reason);
+ return 1;
+}
+
+/* One continuous run-up. Camera frames raise the power, retaining straight-line
+ * trim and small steering corrections until the final 8 cm. Freeze the ball
+ * position on launch: never chase it after contact. Stop on first ball motion,
+ * the predicted contact plane, a short EV3 lease expiry, or any fault.
+ * The small follow-through is a geometric limit, NOT a timed post-hit push.
+ */
+int execute_shot(struct RoboAI *ai)
+{
+ double hx,hy;
+ if (!ai) {BT_all_stop(1);return -1;}
+ struct PenaltyData *p=&ai->st.penalty;
+ { // Keep initialized locals inside the scope exited by failure paths.
+ if (ai->st.shot_fault) {BT_all_stop(1);return -1;}
+ if (p->finished) {BT_all_stop(1);return 1;}
+ const double now=penalty_clock();
+ if (now<0) goto failed;
+ // An expired lease must NEVER be renewed. That would start another approach
+ // after the robot had already braked, potentially causing a second touch.
+ if (ai->st.shot_started && now>=p->command_until)
+  return penalty_finish(ai,"motor timer expired (contact not confirmed)");
+ if (!penalty_tracking(ai)||!penalty_heading(ai,&hx,&hy)) goto failed;
+ const double kx=FIELD_LENGTH_CM/(sx-2.0),ky=FIELD_WIDTH_CM/(sy-2.0);
+ const double rx=(ai->st.self->cx-1)*kx,ry=(ai->st.self->cy-1)*ky;
+ const double bx=(ai->st.ball->cx-1)*kx,by=(ai->st.ball->cy-1)*ky;
+ if (!ai->st.shot_started) {
+  const double dx=bx-rx,dy=by-ry,d=hypot(dx,dy);
+  if (!penalty_plan_current(ai)||!isfinite(d)||d<1e-6 ||
+      d-MARKER_TO_BAR_CM-BALL_RADIUS_CM<PENALTY_MIN_RUNUP_GAP_CM ||
+      fabs(penalty_angle(hx,hy,dx,dy))>BALL_ALIGN_TOLERANCE_DEG ||
+      check_shot_line(ai,"105 run-up launch")!=1) goto failed;
+  p->bx=bx;p->by=by;p->ux=dx/d;p->uy=dy/d;
+  p->started=now;p->last_time=now;p->last_rx=rx;p->last_ry=ry;p->speed=0;
+  ai->st.shot_until=now+PENALTY_RUN_TIMEOUT_SEC;
+  // Latch before the FIRST command, even if acknowledgement fails.
+  ai->st.shot_started=1;
+  fprintf(stderr,"Penalty run-up: %.1f cm free travel; power %d -> 100 in %.2f s; wheel trim %d:%d.\n",
+          d-MARKER_TO_BAR_CM-BALL_RADIUS_CM,PENALTY_START_POWER,
+          PENALTY_ACCEL_SEC,SHOT_LEFT_POWER,SHOT_RIGHT_POWER);
+ }
+ if (now>=ai->st.shot_until) goto failed;
+ const double dt=now-p->last_time;
+ if (dt>0.001) {
+  const double travel=(rx-p->last_rx)*p->ux+(ry-p->last_ry)*p->uy;
+  // Reject position jumps rather than interpreting them as a huge velocity.
+  if (hypot(rx-p->last_rx,ry-p->last_ry)>PENALTY_MAX_SPEED_CM_S*dt+2.0) goto failed;
+  const double measured=penalty_clip(travel/dt,0,PENALTY_MAX_SPEED_CM_S);
+  p->speed=0.5*p->speed+0.5*measured;
+ }
+ p->last_time=now;p->last_rx=rx;p->last_ry=ry;
+ const double dx=p->bx-rx,dy=p->by-ry;
+ const double remaining=dx*p->ux+dy*p->uy-
+        MARKER_TO_BAR_CM*(hx*p->ux+hy*p->uy)-BALL_RADIUS_CM;
+ const double lane=fabs(dx*p->uy-dy*p->ux);
+ const double heading_error=penalty_angle(hx,hy,dx,dy);
+ if (!isfinite(remaining)||lane>PENALTY_LANE_ERROR_CM||
+     fabs(heading_error)>18.0) goto failed;
+ if (hypot(bx-p->bx,by-p->by)>=PENALTY_BALL_MOVED_CM) {
+  if (remaining>PENALTY_COMMIT_GAP_CM) goto failed; // Ball moved before contact
+  return penalty_finish(ai,"ball moved at contact");
+ }
+ const double lead=p->speed*PENALTY_STOP_LATENCY_SEC;
+ if (remaining+PENALTY_FOLLOW_THROUGH_CM<=lead)
+  return penalty_finish(ai,"reached predicted contact/braking point");
+ // Cap every command by the fixed contact location, not the live ball. Even
+ // a lost camera stream gets an EV3 active brake, never a 1-second push.
+ const double allowed=remaining+PENALTY_FOLLOW_THROUGH_CM;
+ const int ms=(int)floor(fmin(PENALTY_COMMAND_MS,
+                            1000.0*allowed/PENALTY_MAX_SPEED_CM_S));
+ if (ms<1) return penalty_finish(ai,"contact travel limit reached");
+ const double travel=PENALTY_MAX_SPEED_CM_S*ms/1000.0;
+ if (!penalty_inside(rx+travel*hx,ry+travel*hy)) goto failed;
+ const double ramp=penalty_clip((now-p->started)/PENALTY_ACCEL_SEC,0,1);
+ const double power=PENALTY_START_POWER+(100-PENALTY_START_POWER)*ramp;
+ const double steer=remaining>PENALTY_COMMIT_GAP_CM ?
+   penalty_clip(PENALTY_STEER_KP*heading_error,-PENALTY_STEER_MAX,PENALTY_STEER_MAX):0;
+ p->command_until=now+ms/1000.0;
+ if (penalty_forward(power,steer,ms)!=0) goto failed;
+ return 0;
+ }
+failed:
+ ai->st.shot_fault=1;p->finished=1;BT_all_stop(1);
+ fprintf(stderr,"Penalty run-up aborted: tracking, geometry, timeout or motor fault; no restart until reset.\n");
+ return -1;
+}
+
+/* ---------------- Mode 2: nonblocking chase-and-kick controller ----------------
+ * The seven public state actions follow the chase diagram. Geometry is in cm.
+ * 290 waits for usable tracking/clearance; 299 latches a fault until AI reset.
+ * Mode 1 helpers and their settings are independent of these state actions.
+ */
+static double chase_clock(void)
+{
+ struct timespec t;
+ if (clock_gettime(CLOCK_MONOTONIC,&t)!=0) return -1;
+ return t.tv_sec+t.tv_nsec/1e9;
+}
+static double chase_angle(double ax,double ay,double bx,double by)
+{ return atan2(ax*by-ay*bx,ax*bx+ay*by)*180.0/3.141592653589793; }
+static int chase_inside(double x,double y)
+{
+ const double m=CHASE_BODY_RADIUS_CM+CHASE_CLEARANCE_CM;
+ return isfinite(x)&&isfinite(y)&&x>=m&&x<=FIELD_LENGTH_CM-m&&
+        y>=m&&y<=FIELD_WIDTH_CM-m;
+}
+static double chase_segment_distance(double ax,double ay,double bx,double by,
+                                     double px,double py)
+{
+ const double dx=bx-ax,dy=by-ay,d=dx*dx+dy*dy;
+ double t=d>1e-10 ? ((px-ax)*dx+(py-ay)*dy)/d : 0;
+ if(t<0)t=0; if(t>1)t=1;
+ return hypot(px-ax-t*dx,py-ay-t*dy);
+}
+static int chase_clear(struct RoboAI *ai,double ax,double ay,double bx,double by,
+                       int avoid_ball)
+{
+ struct ChaseData *c=&ai->st.chase;
+ const double r=CHASE_BODY_RADIUS_CM+BALL_RADIUS_CM+CHASE_CLEARANCE_CM;
+ if(!chase_inside(ax,ay)||!chase_inside(bx,by)) return 0;
+ if(c->opponent && chase_segment_distance(ax,ay,bx,by,c->ox,c->oy)<
+    CHASE_BODY_RADIUS_CM+CHASE_OPP_RADIUS_CM+CHASE_CLEARANCE_CM) return 0;
+ if(avoid_ball && chase_segment_distance(ax,ay,bx,by,c->bx,c->by)<r)
+ {
+  /* A robot already close to the ball may retreat monotonically away from it. */
+  if(!(hypot(ax-c->bx,ay-c->by)<r && hypot(bx-c->bx,by-c->by)>=r &&
+       (ax-c->bx)*(bx-ax)+(ay-c->by)*(by-ay)>=0)) return 0;
+ }
+ return 1;
+}
+static void chase_enter(struct RoboAI *ai,int state)
+{
+ struct ChaseData *c=&ai->st.chase;
+ BT_all_stop(1);
+ ai->st.state=state;c->entered=c->now;c->frames=0;c->pulse_active=0;
+ c->pulse_until=0;c->settle_until=c->now+APPROACH_SETTLE_SEC;
+ if(state==207)c->cooldown_until=c->now+CHASE_COOLDOWN_SEC;
+ fprintf(stderr,"Chase: entering state %d.\n",state);
+}
+void reset_chase(struct RoboAI *ai)
+{
+ struct ChaseData *c=&ai->st.chase;
+ memset(c,0,sizeof(*c));
+ c->hx=ai->st.sdx;c->hy=ai->st.sdy;
+ if(sx>2 && sy>2){c->hx*=FIELD_LENGTH_CM/(sx-2.0);c->hy*=FIELD_WIDTH_CM/(sy-2.0);}
+ const double n=hypot(c->hx,c->hy);
+ if(n>1e-9){c->hx/=n;c->hy/=n;}
+ c->now=chase_clock();c->entered=c->now;c->resume_state=201;
+}
+static int chase_observe(struct RoboAI *ai)
+{
+ struct ChaseData *c=&ai->st.chase;
+ double kx,ky,hx,hy,n,dt;
+ if(sx<=2||sy<=2||!ai->st.self||!ai->st.ball||!ai->st.selfID||!ai->st.ballID) return 0;
+ kx=FIELD_LENGTH_CM/(sx-2.0);ky=FIELD_WIDTH_CM/(sy-2.0);
+ c->rx=(ai->st.self->cx-1)*kx;c->ry=(ai->st.self->cy-1)*ky;
+ c->bx=(ai->st.ball->cx-1)*kx;c->by=(ai->st.ball->cy-1)*ky;
+ hx=ai->st.sdx*kx;hy=ai->st.sdy*ky;n=hypot(hx,hy);
+ if(!isfinite(n)||n<1e-9||!isfinite(c->bx)||!isfinite(c->by)||
+    c->bx<0||c->bx>FIELD_LENGTH_CM||c->by<0||c->by>FIELD_WIDTH_CM||
+    !chase_inside(c->rx,c->ry))return 0;
+ hx/=n;hy/=n;
+ if(hx*c->hx+hy*c->hy<0){hx=-hx;hy=-hy;}
+ c->hx=hx;c->hy=hy;
+ c->opponent=(ai->st.oppID && ai->st.opp!=NULL);
+ if(c->opponent){
+  c->ox=(ai->st.opp->cx-1)*kx;c->oy=(ai->st.opp->cy-1)*ky;
+  if(!isfinite(c->ox)||!isfinite(c->oy))return 0;
+ }
+ dt=c->now-c->last_seen;
+ if(c->last_seen>0 && dt>1e-4 && dt<0.5){
+  c->ball_vx=0.5*c->ball_vx+0.5*(c->bx-c->last_bx)/dt;
+  c->ball_vy=0.5*c->ball_vy+0.5*(c->by-c->last_by)/dt;
+ }else{c->ball_vx=0;c->ball_vy=0;}
+ c->last_seen=c->now;c->last_bx=c->bx;c->last_by=c->by;
+ return 1;
+}
+/* Finish a previously commanded pulse, then allow the image to settle. */
+static int chase_settled(struct RoboAI *ai)
+{
+ struct ChaseData *c=&ai->st.chase;
+ if(c->pulse_active){
+  if(c->now<c->pulse_until)return 0;
+  BT_all_stop(1);c->pulse_active=0;c->settle_until=c->now+APPROACH_SETTLE_SEC;
+ }
+ return c->now>=c->settle_until;
+}
+static int chase_pulse(struct RoboAI *ai,int left,int right,int ms)
+{
+ struct ChaseData *c=&ai->st.chase;
+ if(BT_timed_motor_port_start(LEFT_MOTOR,left,0,ms,0)!=0 ||
+    BT_timed_motor_port_start(RIGHT_MOTOR,right,0,ms,0)!=0){BT_all_stop(1);return -1;}
+ const double now=chase_clock();
+ if(now<0){BT_all_stop(1);return -1;}
+ c->pulse_active=1;c->pulse_until=now+ms/1000.0;
+ return 0;
+}
+static int chase_forward_clear(struct RoboAI *ai,int ms,int avoid_ball)
+{
+ struct ChaseData *c=&ai->st.chase;
+ const double d=CHASE_MAX_SPEED_CM_S*ms/1000.0+CHASE_STOP_MARGIN_CM;
+ return chase_clear(ai,c->rx,c->ry,c->rx+d*c->hx,c->ry+d*c->hy,avoid_ball);
+}
+/* Route around the ball using a small visibility graph and Dijkstra.
+ * The ball exclusion disk is inflated by the robot radius and clearance.
+ * A rectangular field is convex: in-field segment endpoints imply the whole
+ * centre segment is in-field. Opponent disks are checked on every segment.
+ */
+static int chase_route(struct RoboAI *ai,double tx,double ty,double *xs,double *ys,
+                       int *count,double *length)
+{
+ const int N=18;
+ double x[N],y[N],dist[N];int used[N],prev[N],path[N];
+ struct ChaseData *c=&ai->st.chase;
+ const double radius=(CHASE_BODY_RADIUS_CM+BALL_RADIUS_CM+CHASE_CLEARANCE_CM)/cos(3.141592653589793/16.0)+2.0;
+ x[0]=c->rx;y[0]=c->ry;x[1]=tx;y[1]=ty;
+ for(int i=2;i<N;i++){double a=2*3.141592653589793*(i-2)/16.;x[i]=c->bx+radius*cos(a);y[i]=c->by+radius*sin(a);}
+ for(int i=0;i<N;i++){dist[i]=1e30;used[i]=0;prev[i]=-1;}dist[0]=0;
+ for(int step=0;step<N;step++){
+  int u=-1;for(int i=0;i<N;i++)if(!used[i]&&(u<0||dist[i]<dist[u]))u=i;
+  if(u<0||dist[u]>=1e29)break;
+  used[u]=1;if(u==1)break;
+  for(int v=1;v<N;v++)if(!used[v] && chase_clear(ai,x[u],y[u],x[v],y[v],1)){
+   double nd=dist[u]+hypot(x[u]-x[v],y[u]-y[v]);
+   if(nd<dist[v]){dist[v]=nd;prev[v]=u;}
+  }
+ }
+ if(dist[1]>=1e29)return 0;
+ int n=0,u=1;
+ while(u!=0 && u>=0 && n<N){path[n++]=u;u=prev[u];}
+ if(u!=0||n>CHASE_ROUTE_MAX)return 0;
+ for(int i=0;i<n;i++){xs[i]=x[path[n-1-i]];ys[i]=y[path[n-1-i]];}
+ *count=n;*length=dist[1];return 1;
+}
+int plan_chase_kick(struct RoboAI *ai)
+{
+ struct ChaseData *c=&ai->st.chase;
+ double best=1e30,xs[CHASE_ROUTE_MAX],ys[CHASE_ROUTE_MAX];
+ /* Wait rather than pursuing a rapidly moving ball using stale waypoints. */
+ if(hypot(c->ball_vx,c->ball_vy)>20.0)return 0;
+ const double preferred=atan2(c->by-c->ry,c->bx-c->rx);
+ for(int i=0;i<33;i++){
+  const double a=i==32?preferred:2*3.141592653589793*i/32.;
+  const double ux=cos(a),uy=sin(a),tx=c->bx-SHOT_DISTANCE_CM*ux,ty=c->by-SHOT_DISTANCE_CM*uy;
+  const double ready=MARKER_TO_BAR_CM+BALL_RADIUS_CM+APPROACH_GAP_CM;
+  const double launchx=c->bx-ready*ux,launchy=c->by-ready*uy;
+  const double travel=CHASE_MAX_SPEED_CM_S*CHASE_PUSH_MS/1000.0+CHASE_STOP_MARGIN_CM;
+  double length;int n;
+  if(!chase_clear(ai,tx,ty,launchx,launchy,0)||
+     !chase_clear(ai,launchx,launchy,launchx+travel*ux,launchy+travel*uy,0))continue;
+  if(!chase_route(ai,tx,ty,xs,ys,&n,&length))continue;
+  const double score=length+0.25*hypot(c->bx+15*ux-FIELD_LENGTH_CM/2,c->by+15*uy-FIELD_WIDTH_CM/2);
+  if(score<best){
+   best=score;c->kick_x=ux;c->kick_y=uy;c->route_count=n;
+   for(int k=0;k<n;k++){c->route_x[k]=xs[k];c->route_y[k]=ys[k];}
+  }
+ }
+ if(best>=1e29)return 0;
+ c->planned_bx=c->bx;c->planned_by=c->by;c->route_index=0;c->plan_started=c->now;
+ ai->DPhead=clearDP(ai->DPhead);
+ for(int i=0;i<c->route_count;i++)ai->DPhead=addCross(ai->DPhead,
+  (int)(1+c->route_x[i]*(sx-2.0)/FIELD_LENGTH_CM),(int)(1+c->route_y[i]*(sy-2.0)/FIELD_WIDTH_CM),8,255,255,255);
+ return 1;
+}
+int turn_to_waypoint(struct RoboAI *ai)
+{
+ struct ChaseData *c=&ai->st.chase;
+ const double dx=c->route_x[c->route_index]-c->rx,dy=c->route_y[c->route_index]-c->ry;
+ if(hypot(dx,dy)<=TARGET_ARRIVAL_CM)return 1;
+ const double e=chase_angle(c->hx,c->hy,dx,dy);
+ if(fabs(e)<=TARGET_HEADING_TOLERANCE_DEG){BT_all_stop(1);return ++c->frames>=CONFIRM_FRAMES;}
+ c->frames=0;
+ const int p=e>0?TARGET_TURN_POWER:-TARGET_TURN_POWER;
+ return chase_pulse(ai,p,-p,100);
+}
+static double chase_line_error(struct RoboAI *ai)
+{
+ struct ChaseData *c=&ai->st.chase;
+ return fabs(chase_angle(c->bx-c->rx,c->by-c->ry,c->kick_x,c->kick_y));
+}
+int drive_to_waypoint(struct RoboAI *ai)
+{
+ struct ChaseData *c=&ai->st.chase;
+ const double dx=c->route_x[c->route_index]-c->rx,dy=c->route_y[c->route_index]-c->ry,d=hypot(dx,dy);
+ if(d<=TARGET_ARRIVAL_CM){
+  if(++c->frames<CONFIRM_FRAMES)return 0;
+  if(c->route_index+1<c->route_count){c->route_index++;return 2;}
+  return chase_line_error(ai)<=SHOT_LINE_TOLERANCE_DEG?1:-2;
+ }
+ c->frames=0;
+ if(fabs(chase_angle(c->hx,c->hy,dx,dy))>DRIVE_REALIGN_DEG)return 2;
+ const int ms=d<=10?50:100,p=d<=10?DRIVE_SLOW_POWER:DRIVE_FAST_POWER;
+ if(!chase_forward_clear(ai,ms,1))return -2;
+ return chase_pulse(ai,p,p,ms);
+}
+int align_to_ball(struct RoboAI *ai)
+{
+ struct ChaseData *c=&ai->st.chase;
+ if(chase_line_error(ai)>SHOT_LINE_TOLERANCE_DEG)return -2;
+ const double e=chase_angle(c->hx,c->hy,c->bx-c->rx,c->by-c->ry);
+ if(fabs(e)<=BALL_ALIGN_TOLERANCE_DEG){BT_all_stop(1);return ++c->frames>=CONFIRM_FRAMES;}
+ c->frames=0;const int p=e>0?SHOT_ALIGN_POWER:-SHOT_ALIGN_POWER;
+ return chase_pulse(ai,p,-p,100);
+}
+int approach_for_kick(struct RoboAI *ai)
+{
+ struct ChaseData *c=&ai->st.chase;
+ const double dx=c->bx-c->rx,dy=c->by-c->ry;
+ const double e=fabs(chase_angle(c->hx,c->hy,dx,dy));
+ const double gap=dx*c->hx+dy*c->hy-MARKER_TO_BAR_CM-BALL_RADIUS_CM;
+ const int ready=gap<=APPROACH_GAP_CM+APPROACH_READY_EXTRA_CM;
+ if(gap<APPROACH_MIN_GAP_CM || chase_line_error(ai)>SHOT_LINE_TOLERANCE_DEG)return -2;
+ if(e>BALL_REALIGN_DEG || (ready && e>BALL_ALIGN_TOLERANCE_DEG))return 2;
+ if(ready){BT_all_stop(1);return ++c->frames>=CONFIRM_FRAMES;}
+ c->frames=0;
+ const int ms=gap>6?100:50,p=gap>6?APPROACH_POWER:APPROACH_NEAR_POWER;
+ if(!chase_forward_clear(ai,ms,0))return -2;
+ return chase_pulse(ai,p,p,ms);
+}
+int execute_safe_push(struct RoboAI *ai)
+{
+ struct ChaseData *c=&ai->st.chase;
+ if(c->frames)return 1; /* A completed pulse is never sent twice. */
+ const double dx=c->bx-c->rx,dy=c->by-c->ry;
+ const double gap=dx*c->hx+dy*c->hy-MARKER_TO_BAR_CM-BALL_RADIUS_CM;
+ if(gap<APPROACH_MIN_GAP_CM||gap>APPROACH_GAP_CM+APPROACH_READY_EXTRA_CM||
+    fabs(chase_angle(c->hx,c->hy,dx,dy))>BALL_ALIGN_TOLERANCE_DEG||
+    chase_line_error(ai)>SHOT_LINE_TOLERANCE_DEG||!chase_forward_clear(ai,CHASE_PUSH_MS,0))return -2;
+ const int r=chase_pulse(ai,CHASE_PUSH_LEFT_POWER,CHASE_PUSH_RIGHT_POWER,CHASE_PUSH_MS);
+ if(r==0)c->frames=1;
+ return r;
+}
+int observe_ball_motion(struct RoboAI *ai)
+{
+ struct ChaseData *c=&ai->st.chase;
+ BT_all_stop(1);
+ if(c->now<c->cooldown_until)return 0;
+ return ++c->frames>=CONFIRM_FRAMES;
+}
+void run_chase(struct RoboAI *ai)
+{
+ struct ChaseData *c=&ai->st.chase;
+ int result=0;
+ c->now=chase_clock();
+ if(c->now<0){BT_all_stop(1);ai->st.state=299;return;}
+ if(ai->st.state==299){BT_all_stop(1);return;}
+ if(!chase_observe(ai) || !chase_clear(ai,c->rx,c->ry,c->rx,c->ry,0)){
+  if(ai->st.state!=290){
+   c->resume_state=(ai->st.state==206||ai->st.state==207)?207:201;
+   chase_enter(ai,290);
+  }
+  BT_all_stop(1);c->valid_frames=0;return;
+ }
+ if(ai->st.state==290){
+  BT_all_stop(1);
+  if(++c->valid_frames>=CONFIRM_FRAMES)chase_enter(ai,c->resume_state);
+  return;
+ }
+ if(ai->st.state>=202 && ai->st.state<=206){
+  if(c->route_count<=0||c->route_index<0||c->route_index>=c->route_count){chase_enter(ai,299);return;}
+  if(c->now-c->plan_started>CHASE_PLAN_TIMEOUT_SEC){chase_enter(ai,299);return;}
+  /* Ball motion is expected after the push has started. */
+  if(!(ai->st.state==206 && c->frames) &&
+     hypot(c->bx-c->planned_bx,c->by-c->planned_by)>CHASE_REPLAN_CM){chase_enter(ai,201);return;}
+  if(ai->st.state<=203 && !chase_clear(ai,c->rx,c->ry,
+     c->route_x[c->route_index],c->route_y[c->route_index],1)){chase_enter(ai,201);return;}
+ }
+ /* Abort an active forward pulse if its remaining swept path becomes unsafe. */
+ if(c->pulse_active && (ai->st.state==203||ai->st.state==205||ai->st.state==206)){
+  const double remaining=fmax(0,c->pulse_until-c->now);
+  if(!chase_forward_clear(ai,(int)ceil(remaining*1000),ai->st.state==203)){
+   chase_enter(ai,201);return;
+  }
+ }
+ if(!chase_settled(ai))return;
+ switch(ai->st.state){
+  case 201: BT_all_stop(1);result=plan_chase_kick(ai);if(result==1)chase_enter(ai,202);break;
+  case 202: result=turn_to_waypoint(ai);if(result==1)chase_enter(ai,203);break;
+  case 203: result=drive_to_waypoint(ai);if(result==1)chase_enter(ai,204);else if(result==2)chase_enter(ai,202);break;
+  case 204: result=align_to_ball(ai);if(result==1)chase_enter(ai,205);break;
+  case 205: result=approach_for_kick(ai);if(result==1)chase_enter(ai,206);else if(result==2)chase_enter(ai,204);break;
+  case 206: result=execute_safe_push(ai);if(result==1)chase_enter(ai,207);break;
+  case 207: result=observe_ball_motion(ai);if(result==1)chase_enter(ai,201);break;
+  default: result=-1;break;
+ }
+ if(result==-1)chase_enter(ai,299);
+ else if(result==-2)chase_enter(ai,201);
+}
