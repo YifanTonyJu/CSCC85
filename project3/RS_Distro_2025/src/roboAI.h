@@ -214,6 +214,9 @@ struct ChaseData {
  double match_outlet_distance,match_screen_until;
  double match_contested_at,match_contest_ox,match_contest_oy,match_contest_bx,match_contest_by;
  int match_challenging,match_contact,match_pivoting;
+ double last_fork_at,collision_seen_at,collision_theirs_since,collision_reverse_until;
+ double collision_progress_at,collision_x,collision_y,collision_heading;
+ int collision_turn,collision_released,collision_defending;
  double match_intake_bx,match_intake_by,match_intake_at,match_intake_speed; // Free-ball motion just outside the bar.
  int match_acquiring; // Direct ball-center approach before aligning to the shot line.
  double match_last_progress,match_progress_x,match_progress_y,match_hold_since,match_hold_gap;
@@ -240,6 +243,7 @@ struct ChaseData {
  int route_reverse,kick_started;
  double kick_started_at,kick_bx,kick_by,kick_hx,kick_hy;
  double speed_sample_time,speed_x,speed_y,last_speed_report;
+ double match_drive_mean,match_drive_diff,match_drive_at; // Last acknowledged match drive, in duty points and seconds.
  double last_bx,last_by,last_seen,ball_vx,ball_vy;
 };
 
