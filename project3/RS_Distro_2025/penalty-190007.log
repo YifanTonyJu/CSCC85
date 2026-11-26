@@ -1,0 +1,107 @@
+Request to connect to device 00:16:53:55:FF:85
+Connection to 00:16:53:55:FF:85 established at socket: 3.
+[AI trace] Diagnostic build active; r/t will trace the next three frames.
+Camera initialization!
+RoboSoccerEV3 V2.0.2025
+
+Device information:
+  Device path:  /dev/video0
+Stream settings:
+  Frame format: YUYV
+  Frame size:   1280x720
+  Frame rate:   10/1 fps (requested frame rate 30 fps is not supported by device)
+Camera initialized! grabbing frames at 1280 x 720
+Entering main loop...
+Initialized!
+Buffer allocation for images
+Successfully read background and H matrix from file
+Read offset data from file
+Adjustment amounts for bot 1
+At upper-field (h=140.099847), bot is at 123.713929, adjustment=16.385918
+At lower-field (h=641.765416), bot is at 636.057730, adjustment=5.707686
+Adjustment amounts for bot 2
+At upper-field (h=140.099847), bot is at 138.466687, adjustment=1.633160
+At lower-field (h=641.765416), bot is at 642.886031, adjustment=-1.120615
+Read colour calibration data from file
+Reference colour 0: 0.000000, 110.757576, 255.000000, Hue=3.733947
+Reference colour 1: 255.000000, 66.521739, 0.000000, Hue=0.273182
+Reference colour 2: 255.000000, 214.431818, 0.000000, Hue=0.880598
+Reference colour 3: 255.000000, 255.000000, 0.000000, Hue=1.047198
+[AI trace] received key 'r': doAI=0 state=100
+Initialized!
+[AI trace] key 'r' handled: doAI=0 -> 0 state=100
+[AI trace] frame begin: doAI=0 state=100 H=set gotbg=1 gotCol=1 got_Y=3 toggleProc=0
+[AI trace] entering getFrame
+[AI trace] getFrame returned: frameNo=714 -> 715
+[AI trace] detection returned: count=3 list=present doAI=0 state=100
+[AI trace] dispatch: AI disabled; state=100
+[AI trace] dispatch returned: doAI=0 state=100
+[AI trace] render returned: doAI=0 got_Y=3
+[AI trace] processing block finished: doAI=0 state=100
+[AI trace] frame begin: doAI=0 state=100 H=set gotbg=1 gotCol=1 got_Y=3 toggleProc=0
+[AI trace] entering getFrame
+[AI trace] getFrame returned: frameNo=715 -> 716
+[AI trace] detection returned: count=3 list=present doAI=0 state=100
+[AI trace] dispatch: AI disabled; state=100
+[AI trace] dispatch returned: doAI=0 state=100
+[AI trace] render returned: doAI=0 got_Y=3
+[AI trace] processing block finished: doAI=0 state=100
+[AI trace] frame begin: doAI=0 state=100 H=set gotbg=1 gotCol=1 got_Y=3 toggleProc=0
+[AI trace] entering getFrame
+[AI trace] getFrame returned: frameNo=716 -> 717
+[AI trace] detection returned: count=3 list=present doAI=0 state=100
+[AI trace] dispatch: AI disabled; state=100
+[AI trace] dispatch returned: doAI=0 state=100
+[AI trace] render returned: doAI=0 got_Y=3
+[AI trace] processing block finished: doAI=0 state=100
+[AI trace] received key 't': doAI=0 state=100
+[AI trace] key 't' handled: doAI=0 -> 1 state=100
+[AI trace] frame begin: doAI=1 state=100 H=set gotbg=1 gotCol=1 got_Y=3 toggleProc=0
+[AI trace] entering getFrame
+[AI trace] getFrame returned: frameNo=722 -> 723
+[AI trace] detection returned: count=3 list=present doAI=1 state=100
+[AI trace] dispatch: entering runAI; state=100
+Initial state, self-id in progress...
+Successfully identified self blob at (906.775400,374.788664)
+Successfully identified opponent blob at (531.811380,640.882151)
+Successfully identified ball blob at (516.637487,388.687970)
+[AI trace] dispatch returned: doAI=1 state=100
+[AI trace] render returned: doAI=1 got_Y=3
+[AI trace] processing block finished: doAI=1 state=100
+[AI trace] frame begin: doAI=1 state=100 H=set gotbg=1 gotCol=1 got_Y=3 toggleProc=0
+[AI trace] entering getFrame
+[AI trace] getFrame returned: frameNo=723 -> 724
+[AI trace] detection returned: count=3 list=present doAI=1 state=100
+[AI trace] dispatch: entering runAI; state=100
+Initial state, self-id in progress...
+Successfully identified self blob at (907.108057,374.631446)
+Successfully identified opponent blob at (531.851064,640.843143)
+Successfully identified ball blob at (513.121421,390.110817)
+[AI trace] dispatch returned: doAI=1 state=100
+[AI trace] render returned: doAI=1 got_Y=3
+[AI trace] processing block finished: doAI=1 state=100
+[AI trace] frame begin: doAI=1 state=100 H=set gotbg=1 gotCol=1 got_Y=3 toggleProc=0
+[AI trace] entering getFrame
+[AI trace] getFrame returned: frameNo=724 -> 725
+[AI trace] detection returned: count=3 list=present doAI=1 state=100
+[AI trace] dispatch: entering runAI; state=100
+Initial state, self-id in progress...
+Successfully identified self blob at (906.699824,374.833961)
+Successfully identified opponent blob at (532.340372,640.951197)
+Successfully identified ball blob at (516.512527,389.267974)
+[AI trace] dispatch returned: doAI=1 state=100
+[AI trace] render returned: doAI=1 got_Y=3
+[AI trace] processing block finished: doAI=1 state=100
+Initial state, self-id in progress...
+Successfully identified self blob at (903.433530,374.265627)
+Successfully identified opponent blob at (532.108978,640.829876)
+Successfully identified ball blob at (517.236899,385.603015)
+Initial state, self-id in progress...
+Successfully identified self blob at (902.062688,373.668043)
+Successfully identified opponent blob at (531.812237,640.814578)
+Successfully identified ball blob at (513.958289,389.872727)
+Self-ID complete. Current position: (902.062688,373.668043), current heading: [0.000000, 0.000000], blob direction=[0.992663, -0.120915], AI state=101
+Penalty ID travel: dx=-4.7 dy=-1.1 px; along marker=-4.5 px.
+Penalty heading unresolved: need more than 5.0 px of forward travel along the marker during self-ID. Reset AI to retry.
+Shot point: (852.2, 398.5) pixels; 45.0 cm behind ball
+Turn stopped: direction cannot be determined. Reset AI to retry.

@@ -119,6 +119,9 @@ int BT_open(const char *device_id);
 // Close open socket to your EV3 ending the communication with the bot
 int BT_close();
 
+// Chase acquisition/recovery: poll for the configured EV3 and require an active-brake ACK.
+int BT_chase_brake(void);
+
 // Change your Bot's name - the length should be up to 12 characters
 int BT_setEV3name(const char *name);
 
@@ -141,6 +144,17 @@ int BT_timed_motor_port_start_v2(char port_id, char power, int time);
 // Byte Squeezer addition: both wheels in one packet, EV3-timed ACTIVE brake.
 // Nonblocking motion; returns after acknowledgement, not after run_ms.
 int BT_timed_motor_pair(char lport, int lpower, char rport, int rpower, int run_ms);
+// Brake held_port and run moving_port for run_ms in one acknowledged EV3 command.
+int BT_timed_pivot(char moving_port, int power, char held_port, int run_ms);
+/* Brake drive wheels, run one encoder-bounded crank cycle, verify shaft travel.
+ * On failure the stroke may have started or completed. Never retry automatically. */
+int BT_piston_cycle(char piston_port, char drive_ports, int power, int motor_degrees);
+/* Start a timed drive and one continuous piston rotation in the same packet.
+ * Wheel powers are signed motor commands. Both wheels brake at drive_ms
+ * (1..1000) even if the piston is busy or the Bluetooth connection is lost.
+ * A missing reply never warrants an automatic repeat. */
+int BT_rolling_piston_cycle(char piston_port, int piston_power, int motor_degrees,
+                            char left_port, int left_power, char right_port, int right_power, int drive_ms);
 
 // Sensor operation section
 // If no sensor is plugged into the sensor_port the readings will be 0 for that sensor. If the wrong sensor is

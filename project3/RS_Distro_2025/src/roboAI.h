@@ -30,6 +30,13 @@
 #define LEFT_MOTOR MOTOR_B
 #define RIGHT_MOTOR MOTOR_C
 
+/* The drive gears reverse motor rotation on both sides. Positive wheel
+ * power always means travel toward the front of the robot. */
+static inline int robot_wheel_power(int forward_power)
+{
+ return -forward_power;
+}
+
 #define AI_SOCCER 0 	// Play soccer!
 #define AI_PENALTY 1    // Go score some goals!
 #define AI_CHASE 2 	    // Kick the ball around and chase it!
@@ -40,87 +47,99 @@
 // Update these values after measuring the calibrated field rectangle.
 #define FIELD_LENGTH_CM 170
 #define FIELD_WIDTH_CM 115
-#define SHOT_DISTANCE_CM 30.0
+#define FIELD_EDGE_MARGIN_CM 10.0 // Minimum roof-marker centre clearance from each field edge.
 
-// State 105: measured marker-to-crossbar offset; provisional tennis-ball radius.
+// Measured marker-to-front-crossbar offset and provisional tennis-ball radius.
 #define MARKER_TO_BAR_CM 15.0
 #define BALL_RADIUS_CM 3.3
-#define APPROACH_GAP_CM 3.0
-#define APPROACH_POWER 22
-#define APPROACH_NEAR_POWER 15
-#define APPROACH_READY_EXTRA_CM 1.5
-#define APPROACH_MIN_GAP_CM 1.5
 
-// State 106 trial settings: milliseconds, motor power in [0,100].
 #define SHOT_LINE_TOLERANCE_DEG 8.0
-#define SHOT_LEFT_POWER 77
-#define SHOT_RIGHT_POWER 100
-#define SHOT_RAMP_UP_MS 150
-#define SHOT_RUN_MS 1000
-#define SHOT_RAMP_DOWN_MS 150
+// Left duty relative to right duty. On the field, 54 and 55 bracketed straight at 60.
+#define DRIVE_LEFT_TRIM (54.5 / 60.0)
+int robot_drive_continuous(int left, int right);
 
-// Faster penalty profile. Tune these on the actual calibrated field.
-#define TARGET_TURN_POWER 18
-#define TARGET_HEADING_TOLERANCE_DEG 12.0
-#define DRIVE_REALIGN_DEG 24.0
 #define TARGET_ARRIVAL_CM 3.0
-#define DRIVE_SLOW_DISTANCE_CM 10.0
-#define DRIVE_FAST_POWER 45
-#define DRIVE_SLOW_POWER 20
-#define SHOT_ALIGN_POWER 16
-#define BALL_ALIGN_TOLERANCE_DEG 6.0
-// Hysteresis: leave alignment within 6 deg; return only above 9 deg.
 #define BALL_REALIGN_DEG 9.0
 #define CONFIRM_FRAMES 2
-#define ARRIVAL_SETTLE_SEC 0.20
-#define ALIGN_INITIAL_SETTLE_SEC 0.20
-#define ALIGN_PULSE_SETTLE_SEC 0.25
-#define APPROACH_SETTLE_SEC 0.20
 
-/* Mode 1 only: aim at a distant run-up point, accelerate once, then brake.
- * SHOT_DISTANCE_CM and the older approach/push settings above are retained
- * for mode 2. All distances below require the measured field calibration.
- * Speed/latency/footprint values are INITIAL ESTIMATES: calibrate on the bot.
- */
-#define PENALTY_RUNUP_CM 45.0       // Marker centre to ball centre at staging
-#define PENALTY_MIN_RUNUP_GAP_CM 18.0 // Free travel before crossbar contact
-#define PENALTY_TURN_MIN_POWER 18
-#define PENALTY_TURN_MAX_POWER 38
-#define PENALTY_TURN_KP 0.65        // Power per degree, clamped to min/max
-#define PENALTY_DRIVE_FAST_POWER 65
-#define PENALTY_DRIVE_NEAR_POWER 24
-#define PENALTY_STEER_KP 0.65
-#define PENALTY_STEER_MAX 12.0
-#define PENALTY_AIM_SETTLE_SEC 0.08
-#define PENALTY_AIM_FINE_DEG 18.0
-#define PENALTY_AIM_PULSE_MS 60
-#define PENALTY_START_POWER 40
-#define PENALTY_ACCEL_SEC 0.30
-#define PENALTY_COMMAND_MS 250      // EV3 auto-brakes if updates cease
-#define PENALTY_MAX_SPEED_CM_S 75.0 // Measured upper bound needed for leases
-#define PENALTY_STOP_LATENCY_SEC 0.035 // Camera/command/braking lead estimate
-#define PENALTY_FOLLOW_THROUGH_CM 0.8 // Maximum planned travel past contact
-#define PENALTY_COMMIT_GAP_CM 8.0   // Straight wheels close to contact
-#define PENALTY_BALL_MOVED_CM 1.5
-#define PENALTY_BALL_PLAN_DRIFT_CM 3.0
-#define PENALTY_LANE_ERROR_CM 5.0
-#define PENALTY_RUN_TIMEOUT_SEC 2.0
-#define PENALTY_BODY_RADIUS_CM 18.0 // Must enclose the entire rotating robot
-#define PENALTY_CLEARANCE_CM 2.0
+/* The following axle/bar geometry belongs to the existing chase controller. */
+#ifndef PENALTY_MARKER_TO_AXLE_FORWARD_CM
+#define PENALTY_MARKER_TO_AXLE_FORWARD_CM 0.0
+#endif
+#ifndef PENALTY_MARKER_TO_AXLE_RIGHT_CM
+#define PENALTY_MARKER_TO_AXLE_RIGHT_CM 0.0
+#endif
+#ifndef PENALTY_AXLE_TO_BAR_CM
+#define PENALTY_AXLE_TO_BAR_CM MARKER_TO_BAR_CM
+#endif
+#define PENALTY_SETUP_HALF_WIDTH_CM 10.0
+#define PENALTY_MAX_SPEED_CM_S 75.0  // Conservative upper bound at full duty
+#define PENALTY_DRIVE_MAX 100.0      // Maximum penalty wheel duty, percent
 
-struct PenaltyData {
- double planned_bx,planned_by;       // Staging plan, in cm
- double bx,by,ux,uy;                // Frozen ball and shot direction at launch
- double started,last_time,last_rx,last_ry,speed,command_until;
- int finished;                     // Latches after any run-up stop; no re-kick
+struct WheelPenalty {
+ double bx,by,ux,uy;                // Original stationary ball and goalward unit vector
+ double start_x,open_x,open_y,standoff,field_inset;
+ double strike_start_time,strike_start_range,max_update_interval;
+ double last_speed_time,last_speed_range,strike_speed;
+ double precontact_speed,precontact_gap;  // Last camera speed interval ending before the estimated impact
+ double marker_x,marker_y;           // Corrected center used to align and draw the jersey
+ double observe_until;              // Finish any pending ball measurements after the brake
+ double ball_sample_time,ball_sample_along,ball_sample_cross;
+ double last_ball_sample,last_ball_along,rollout_speed;
+ double follow_last_progress,follow_progress_time,follow_pulse_end,settle_at;
+ double follow_peak_speed;           // Full-duty speed measured before slowing the follow-through
+ int follow_started,ball_confirmed,speed_reported;
+ double last_strike_frame_time;     // Last fresh observation during the wheel strike
+ double strike_integral,strike_yaw_rate,previous_strike_yaw;
+ double last_steer,prior_steer,delayed_steer;  // Applied steering history for camera lag
+ double next_steer_report;
+ int strike_pid_sample;
+ double next_brake_retry;           // Monotonic time to poll an unconfirmed brake again
+ int resume_after_brake;            // 100 to acquire heading, 102 to replan
+ double pivot_offset,pivot_fit,pivot_weight;  // Signed axle-to-marker-front distance fitted in turns
+ double prior_fx,prior_fy,prior_hx,prior_hy;
+ double roll_fx,roll_fy;            // Start of a staging drive with provisional heading
+ int inward_assumed,roll_gear;
+ int turning;
+ double wx,wy;                     // Current rear or clearance waypoint
+ int runup_tried;                   // Only one retreat for acceleration per penalty
+ double runup_progress_gap,runup_progress_time;
+ int started,goal_locked,open_origin_valid,holding,drift_frames;
+ int escape_gear,route_side,waypoint_valid,rear_waypoint;
 };
 
-/* Mode 2 uses the same faster tolerance profile as Mode 1 above.
+/* Coordinates measured after the floor homography and optional legacy height
+ * adjustment. The two maps independently project the uniform and the ball
+ * to their ground positions. The label image is borrowed for one callback. */
+struct GoalLineObservation {
+ int complete,seen;
+ double x,y;                       /* Ball centre in field coordinates, including beyond the line. */
+};
+struct PistonCameraFrame {
+ const struct image *labels;
+ double marker_scale[2], marker_shift[2];
+ double ball_scale[2], ball_shift[2];
+ int calibrated;
+ const unsigned char *field_rgb;   /* rectified RGB before blob smoothing */
+ unsigned char marker_rgb[3];
+ int goal_view_complete,goal_ball_seen; /* Chase-only observation across the target goal line. */
+ double goal_ball_x,goal_ball_y;        /* Calibrated centimetres; may lie beyond the pitch. */
+ struct GoalLineObservation match_goals[2]; /* Left and right goal mouths, sampled on the same frame. */
+};
+
+/* Mode 0 attacks the goal opposite its starting half. On attack, state 1
+ * starts collection, 14 takes the ball and 15 turns for the release. Only
+ * state 6 draws the shot line and strikes. 7 watches the released ball and
+ * 8/12 await kickoff after a goal for/against. State 10 guards the line
+ * between the ball and our own goal, 11 yields, and 13/90 recover tracking. */
+/* Mode 2 selects a goal from the signed robot heading at the start of each
+ * attempt, stages behind the ball and drives the bar along the shot line.
  * Run: ./src/roboSoccer /dev/video0 1 2 (red uniform, chase mode).
- * 201 plan -> 202 turn -> 203 drive -> 204 align -> 205 approach
- * -> 206 bounded push -> 207 observe -> 201 repeat.
- * 290 brakes until usable tracking/clearance returns; 299 requires AI reset.
- * No safe route: remain stopped in 201. A ball against the border may be
+ * 201 plan -> 202 turn -> 203 drive -> 204 align -> 205 verify launch
+ * -> 206 strike -> 207 observe -> 201 retry, or 208 hold after a confirmed goal.
+ * 209 watches a possible off-camera goal and resumes play if the ball returns.
+ * 200 signs the forward heading during the opening drive. 290 handles lost tracking or motor communication.
+ * With no safe route, brake and retry planning. A ball against the border may be
  * unreachable without moving the body outside the permitted field margin.
  *
  * Mode 2: dimensions are provisional; measure the actual robot before use.
@@ -130,29 +149,109 @@ struct PenaltyData {
 #define CHASE_BODY_RADIUS_CM 18.0
 #define CHASE_CLEARANCE_CM 2.0
 #define CHASE_OPP_RADIUS_CM 18.0
-#define CHASE_MAX_SPEED_CM_S 60.0
+#define CHASE_MAX_SPEED_CM_S 75.0
 #define CHASE_STOP_MARGIN_CM 3.0
 #define CHASE_REPLAN_CM 4.0
-#define CHASE_PUSH_MS 220
-#define CHASE_PUSH_LEFT_POWER 38
-#define CHASE_PUSH_RIGHT_POWER 50
+#ifndef CHASE_GOAL_WIDTH_CM
+#define CHASE_GOAL_WIDTH_CM 30.0   // Assumed clear opening between centered posts. Measure on the field.
+#endif
+#define CHASE_OPENING_REVERSE_RANGE_CM 30.0
+#define CHASE_TURN_MIN_POWER 24
+#define CHASE_TURN_MAX_POWER 55
+#define CHASE_ROUTE_MIN_POWER 35
+#define CHASE_ROUTE_MAX_POWER 88
+#define CHASE_ROUTE_LEASE_MS 220
+#define CHASE_RUN_TIMEOUT_SEC 2.0
 #define CHASE_COOLDOWN_SEC 0.45
-#define CHASE_PLAN_TIMEOUT_SEC 45.0
 #define CHASE_ROUTE_MAX 20
-
+#define CHASE_RETRY_SEC 0.35
+#define CHASE_FRAME_GAP_SEC 0.65
+/* Chase fork in top view. The 13 cm crossbar joins the two sloping arms.
+ * The two tips span 20 cm, and their midpoint is 11 cm ahead of the red
+ * marker's FRONT EDGE. All three dimensions are assembly measurements.
+ * The tracked point is the marker centre; its distance to the front edge
+ * is estimated at 10.8 cm from the calibrated images and can be overridden.
+ * The centreline of the crossbar retains its separate mounting calibration.
+ * Vertex coordinates below are relative to the axle; lateral is positive right. */
+#ifndef CHASE_MARKER_TO_FRONT_EDGE_CM
+#define CHASE_MARKER_TO_FRONT_EDGE_CM 10.8
+#endif
+#define CHASE_FRONT_EDGE_TO_TIPS_CM 11.0
+#define CHASE_CROSSBAR_WIDTH_CM 13.0
+#define CHASE_TIP_SPAN_CM 20.0
+#ifndef CHASE_WALL_BASE_CM
+#define CHASE_WALL_BASE_CM PENALTY_AXLE_TO_BAR_CM
+#endif
+#ifndef CHASE_WALL_BASE_HALF_CM
+#define CHASE_WALL_BASE_HALF_CM (CHASE_CROSSBAR_WIDTH_CM / 2.0)
+#endif
+#ifndef CHASE_WALL_TIP_CM
+#define CHASE_WALL_TIP_CM (CHASE_MARKER_TO_FRONT_EDGE_CM + CHASE_FRONT_EDGE_TO_TIPS_CM - PENALTY_MARKER_TO_AXLE_FORWARD_CM)
+#endif
+#ifndef CHASE_WALL_TIP_HALF_CM
+#define CHASE_WALL_TIP_HALF_CM (CHASE_TIP_SPAN_CM / 2.0)
+#endif
+#ifndef CHASE_WALL_ROD_RADIUS_CM
+#define CHASE_WALL_ROD_RADIUS_CM 0.45
+#endif
+#define CHASE_MARKER_TO_BAR_FACE_CM (PENALTY_MARKER_TO_AXLE_FORWARD_CM + CHASE_WALL_BASE_CM + CHASE_WALL_ROD_RADIUS_CM)
+#ifndef CHASE_WALL_BODY_FRONT_CM
+#define CHASE_WALL_BODY_FRONT_CM 10.0
+#endif
+#ifndef CHASE_WALL_BODY_REAR_CM
+#define CHASE_WALL_BODY_REAR_CM 11.0
+#endif
+#ifndef CHASE_WALL_BODY_HALF_CM
+#define CHASE_WALL_BODY_HALF_CM PENALTY_SETUP_HALF_WIDTH_CM
+#endif
+#define CHASE_WALL_WOOD_GAP_CM 0.75 // Free space from the outside of the rod to the board
 struct ChaseData {
  double rx,ry,bx,by,hx,hy,ox,oy;
+ int match_mode,match_defending,match_driving,match_clearance;
+ double match_opp_seen,match_opp_vx,match_opp_vy,match_guard_x,match_guard_y;
+ double match_guard_ox,match_guard_oy,match_guard_near_since;
+ int match_guard_step_out;
+ double match_outlet_distance,match_screen_until;
+ double match_contested_at,match_contest_ox,match_contest_oy,match_contest_bx,match_contest_by;
+ int match_challenging,match_contact,match_pivoting;
+ double match_intake_bx,match_intake_by,match_intake_at,match_intake_speed; // Free-ball motion just outside the bar.
+ int match_acquiring; // Direct ball-center approach before aligning to the shot line.
+ double match_last_progress,match_progress_x,match_progress_y,match_hold_since,match_hold_gap;
+ double match_ball_seen_at; // Last fresh camera observation with a valid ball position.
+ int match_recollecting; // Recover a ball that slipped during the possession turn.
+ double match_line_bx,match_line_by; // Launch ball in floor coordinates. Fixed through impact and follow-through.
+ double pivot_offset,pivot_weight; // Signed roof-center offset from the wheel axle, estimated during turns.
+ int force_rear; // A close, misaligned approach needs a rear setup before another attempt.
+ double marker_to_bar,heading_step; // Measured roof center to bar, and yaw change since last frame.
  int opponent;
- double now,entered,plan_started,pulse_until,settle_until,cooldown_until;
- int pulse_active,frames,valid_frames,resume_state;
- double planned_bx,planned_by,kick_x,kick_y;
+ int goal_dir,shot_goal_dir,shot_taken; // Planned goal from signed heading; last fired shot observed separately.
+ int goal_steps,goal_missing;
+ int match_goal_entry,match_center_frames;
+ double match_ball_at,match_ball_x,match_ball_y;
+ double goal_ref_speed,goal_ref_mid,goal_sample_at,goal_ball_x,goal_ball_y,goal_exit_at;
+ double now,entered,plan_started,pulse_until,cooldown_until;
+ int pulse_active,frames,resume_state;
+ int brake_confirmed,heading_confirmed,opening_active,opening_gear;
+ double retry_at,last_frame,opening_x,opening_y,opening_hx,opening_hy;
+ const char *wait_reason;
+ double planned_bx,planned_by,kick_x,kick_y,stroke_limit;
  double route_x[CHASE_ROUTE_MAX],route_y[CHASE_ROUTE_MAX];
  int route_count,route_index;
+ int route_reverse,kick_started;
+ double kick_started_at,kick_bx,kick_by,kick_hx,kick_hy;
+ double speed_sample_time,speed_x,speed_y,last_speed_report;
  double last_bx,last_by,last_seen,ball_vx,ball_vy;
 };
 
+/* Carry integer motor rounding error across overlapping timed commands. */
+struct WheelTrim {
+ double sent_at, duration, rounding_error, error_seconds;
+};
+
 struct AI_data{
-    struct PenaltyData penalty;
+    struct WheelTrim wheel_trim;
+    struct WheelPenalty penalty;
+    int last_control_frame;
     struct ChaseData chase;
 	// This data structure is used to hold all data relevant to the state of the AI.
 	// This includes, of course, the current state, as well as the status of
@@ -172,22 +271,8 @@ struct AI_data{
 
 	int state;		// Current AI state
 
-    // Shot point is the target for our tracked marker centre, in unwarped pixels.
-    double shot_point_x, shot_point_y;
-    double turn_heading_x, turn_heading_y;
-    double turn_started_at;
-    int turn_aligned_frames, turn_fault;
-    int shot_turn_phase; // 0: observe, 1: short turn, 2: brake and settle
-    double shot_phase_until;
-    double drive_started_at;
-    int drive_fault;
-    double arrival_until;
-    int arrival_frames;
-    int shot_point_valid; // Written by choose_shot_point() before state 102.
-    int approach_phase, approach_frames, approach_fault;
-    double approach_until;
+    double turn_heading_x, turn_heading_y;   // Signed jersey axis in rectified pixels
     int shot_started, shot_fault;
-    double shot_until; // Absolute deadline for the single penalty run-up.
 
 	// Object ID status for self, opponent, and ball. Just boolean 
         // values indicating whether blobs have been found for each of these
@@ -284,15 +369,6 @@ struct displayList *clearDP(struct displayList *head);
    Add headers for your own functions implementing the bot's soccer
    playing functionality below.
 *****************************************************************************/
-
-// Returns 1 when a usable shot point has been stored, otherwise 0.
-int choose_shot_point(struct RoboAI *ai);
-int turn_to_shot_point(struct RoboAI *ai);
-int drive_to_shot_point(struct RoboAI *ai);
-int align_shot(struct RoboAI *ai);
-int check_shot_line(struct RoboAI *ai, const char *stage);
-int approach_ball(struct RoboAI *ai);
-int execute_shot(struct RoboAI *ai);
 
 void reset_chase(struct RoboAI *ai);
 void run_chase(struct RoboAI *ai);

@@ -47,6 +47,7 @@
 #include "svdDynamic.h"
 #include "../roboAI.h"
 #include <time.h>
+#include <unistd.h>
 
 //#define __DEBUG
 #define MIN_BLOB_SIZE 500         // Minimum blob size allowed by blobDetect2()
@@ -98,6 +99,347 @@ double adj_Y[2][2];			                    // Y coordinate adjustment for robot p
 double ref_Y[2];                                // Y reference coorditanes from ball for perspective adjustment
 int got_Y=0;				                    // Got Y adjustment
 // ** END OF GLOBAL DATA DECLARATIONS ** //
+/* AI_TRACE_BEGIN */
+// Diagnostic output only: original capture, calibration and AI decisions remain intact.
+static int ai_trace_frames=0;
+/* AI_TRACE_END */
+
+/* The floor homography works with a corner camera, but the uniform and the
+ * ball lie on two planes above the floor. On either horizontal plane the
+ * residual after rectification is a scale and translation about the camera's
+ * projected position. Fit each object's X/Y scale and offset separately;
+ * this also absorbs the legacy Y-only height adjustment if it is enabled. */
+struct PenaltyCameraKey {
+ int w,h,colour,legacy_y;
+ double field[2],H[9],y_offsets[4];
+};
+struct PenaltyCameraSamples {
+ unsigned int version;
+ struct PenaltyCameraKey key;
+ double pos[2][4];  /* uniform x,y and ball x,y, in observed field cm */
+};
+static struct PistonCameraFrame penalty_camera;
+static struct PistonCameraFrame match_opponent_camera;
+static struct PenaltyCameraKey penalty_camera_key;
+static struct PenaltyCameraSamples penalty_camera_samples;
+static int penalty_camera_armed=0,penalty_camera_second=0;
+static int penalty_center_check=0;
+
+/* The ordinary blob image ends at the goal line. Sample a short strip on
+ * both sides of that line in the original, background-subtracted image.
+ * One sample per square centimetre gives a ball-sized patch a few dozen
+ * votes and avoids weighting the closer side of an oblique camera more. */
+static void observe_goal_line(int dir,int calibrated,struct GoalLineObservation *goal)
+{
+ if(!H || !frame_buffer || !dir)return;
+ const double gx=dir>0?FIELD_LENGTH_CM:0.,cy=.5*FIELD_WIDTH_CM;
+ const int top=(int)floor(cy-.5*CHASE_GOAL_WIDTH_CM-5.);
+ const int bottom=(int)ceil(cy+.5*CHASE_GOAL_WIDTH_CM+5.);
+ const double scale_x=calibrated?penalty_camera.ball_scale[0]:1.;
+ const double scale_y=calibrated?penalty_camera.ball_scale[1]:1.;
+ const double shift_x=calibrated?penalty_camera.ball_shift[0]:0.;
+ const double shift_y=calibrated?penalty_camera.ball_shift[1]:0.;
+ if(scale_x<=0. || scale_y<=0.)return;
+ int n=0,min_d=20,max_d=-9,min_y=bottom,max_y=top;
+ double sum_d=0.,sum_y=0.;
+ goal->complete=1;
+ for(int y=top;y<=bottom;y++)for(int d=-8;d<=19;d++){
+  const double px=1.+(gx+dir*d-shift_x)/scale_x*(sx-2.)/FIELD_LENGTH_CM;
+  const double py=1.+(y-shift_y)/scale_y*(sy-2.)/FIELD_WIDTH_CM;
+  const double w=H[6]*px+H[7]*py+H[8];
+  const double xsrc=(H[0]*px+H[1]*py+H[2])/w,ysrc=(H[3]*px+H[4]*py+H[5])/w;
+  if(!(xsrc>=0. && xsrc<sx-.5 && ysrc>=0. && ysrc<sy-.5)){
+   if(d>=-2 && d<=12 && fabs(y-cy)<=.5*CHASE_GOAL_WIDTH_CM)goal->complete=0;
+   continue;
+  }
+  const unsigned char *rgb=frame_buffer+3*((int)lround(xsrc)+sx*(int)lround(ysrc));
+  if(!(rgb[0] || rgb[1] || rgb[2]))continue;
+  double hue,sat,value;
+  rgb2hsv(rgb[0]/255.,rgb[1]/255.,rgb[2]/255.,&hue,&sat,&value);
+  const double match=cos(hue-Mhues[2]);
+  if(match<=colAngThresh || match<=cos(hue-Mhues[0]) ||
+     match<=cos(hue-Mhues[1]) || match<=cos(hue-Mhues[3]))continue;
+  if(d<min_d)min_d=d;
+  if(d>max_d)max_d=d;
+  if(y<min_y)min_y=y;
+  if(y>max_y)max_y=y;
+  sum_d+=d;sum_y+=y;n++;
+ }
+ if(n<10 || n>100 || max_d-min_d<3 || max_y-min_y<3 ||
+    max_d-min_d>10 || max_y-min_y>10 || min_d==-8 || max_d==19 ||
+    min_y==top || max_y==bottom)return;
+ goal->seen=1;
+ goal->x=gx+dir*(sum_d/n);goal->y=sum_y/n;
+}
+
+static int uses_shot_camera(void)
+{
+ return AIMode==AI_PENALTY || AIMode==AI_CHASE || AIMode==AI_SOCCER;
+}
+
+static const char *penalty_camera_file(void)
+{
+ return botCol==1?"penalty-camera-red.dat":"penalty-camera-blue.dat";
+}
+
+static int fit_penalty_camera(const double pos[2][4],struct PistonCameraFrame *f)
+{
+ /* First capture: jersey at upper-left and ball at upper-right quartile
+  * intersections. Second: jersey lower-right and ball lower-left. */
+ const double true0[4]={.25*FIELD_LENGTH_CM,.25*FIELD_WIDTH_CM,.75*FIELD_LENGTH_CM,.25*FIELD_WIDTH_CM};
+ const double true1[4]={.75*FIELD_LENGTH_CM,.75*FIELD_WIDTH_CM,.25*FIELD_LENGTH_CM,.75*FIELD_WIDTH_CM};
+ for(int i=0;i<4;i++){
+  const double delta=pos[1][i]-pos[0][i];
+  if(!isfinite(pos[0][i]) || !isfinite(delta) || fabs(delta)<1.)return 0;
+  const double s=(true1[i]-true0[i])/delta,t=true0[i]-s*pos[0][i];
+  /* Swapped or repeated marks cannot define the physical camera transform. */
+  if(!isfinite(t) || s<.4 || s>1.6)return 0;
+  double *scale=i<2?f->marker_scale:f->ball_scale;
+  double *shift=i<2?f->marker_shift:f->ball_shift;
+  scale[i%2]=s; shift[i%2]=t;
+ }
+ f->calibrated=1;
+ return 1;
+}
+
+static int load_uniform_camera(const struct PenaltyCameraKey *key,struct PistonCameraFrame *camera)
+{
+ const char *filename=key->colour?"penalty-camera-red.dat":"penalty-camera-blue.dat";
+ FILE *file=fopen(filename,"rb");
+ if(!file)return 0;
+ struct PenaltyCameraSamples s;
+ const int matches=fread(&s,sizeof(s),1,file)==1 && s.version==1 &&
+                   memcmp(&s.key,key,sizeof(*key))==0;
+ fclose(file);
+ return matches && fit_penalty_camera(s.pos,camera);
+}
+
+/* Both roof markers were placed on the same two physical rows during z/x.
+ * Their raw row spans therefore measure the ratio of their magnifications.
+ * The horizontal ground-plane maps share the camera projection as a fixed
+ * point. The vertical maps operate on each colour's already-adjusted row. */
+static int estimate_opponent_camera(struct PistonCameraFrame *out)
+{
+ if(!penalty_camera.calibrated || got_Y!=3 || sy<=2)return 0;
+ const int other=1-botCol;
+ /* record_height_sample copies the only visible uniform into both columns.
+  * Such a file supplies no independent measurement of the opposing roof. */
+ if(adj_Y[0][other]==adj_Y[0][botCol] && adj_Y[1][other]==adj_Y[1][botCol])return 0;
+ const double ref_span=ref_Y[1]-ref_Y[0];
+ const double self_span=adj_Y[1][botCol]-adj_Y[0][botCol];
+ const double opp_span=adj_Y[1][other]-adj_Y[0][other];
+ if(!isfinite(ref_span) || fabs(ref_span)<.2*sy ||
+    !(self_span/ref_span>.65 && self_span/ref_span<1.6 &&
+      opp_span/ref_span>.65 && opp_span/ref_span<1.6))return 0;
+ const double own_scale=penalty_camera.marker_scale[0];
+ const double sx_opp=own_scale*self_span/opp_span;
+ double tx_opp=penalty_camera.marker_shift[0];
+ if(fabs(own_scale-sx_opp)>1e-6){
+  const int ball_ref=fabs(1.-penalty_camera.ball_scale[0])>fabs(1.-own_scale);
+  const double scale=ball_ref?penalty_camera.ball_scale[0]:own_scale;
+  const double shift=ball_ref?penalty_camera.ball_shift[0]:penalty_camera.marker_shift[0];
+  if(fabs(1.-scale)<.015)return 0; /* Camera fixed point is poorly constrained. */
+  tx_opp+=(own_scale-sx_opp)*shift/(1.-scale);
+ }
+ const double ky=(sy-2.)/FIELD_WIDTH_CM;
+ double y[2][2];
+ for(int col=0;col<2;col++)for(int row=0;row<2;row++){
+  double raw=adj_Y[row][col];
+  if(!isfinite(raw) || raw<0. || raw>sy)return 0;
+  if(penalty_camera_key.legacy_y){
+   const double d0=ref_Y[0]-adj_Y[0][col],d1=ref_Y[1]-adj_Y[1][col];
+   raw+=d0+(d1-d0)*(raw-ref_Y[0])/ref_span;
+  }
+  y[col][row]=(raw-1.)/ky;
+ }
+ const double sy_opp=penalty_camera.marker_scale[1]*(y[botCol][1]-y[botCol][0])/
+                     (y[other][1]-y[other][0]);
+ const double ty_opp=penalty_camera.marker_shift[1]+
+                     penalty_camera.marker_scale[1]*y[botCol][0]-sy_opp*y[other][0];
+ if(!(sx_opp>=.4 && sx_opp<=1.6 && sy_opp>=.4 && sy_opp<=1.6 &&
+      isfinite(tx_opp) && isfinite(ty_opp)))return 0;
+ out->marker_scale[0]=sx_opp;out->marker_scale[1]=sy_opp;
+ out->marker_shift[0]=tx_opp;out->marker_shift[1]=ty_opp;
+ out->calibrated=1;return 1;
+}
+
+static void sync_match_opponent_camera(void)
+{
+ if(AIMode!=AI_SOCCER)return;
+ struct PenaltyCameraKey key=penalty_camera_key;
+ key.colour=1-botCol;
+ if(key.legacy_y)for(int row=0;row<2;row++)key.y_offsets[row]=adj_Y[row][key.colour];
+ match_opponent_camera.calibrated=0;
+ if(load_uniform_camera(&key,&match_opponent_camera))
+  fprintf(stderr,"Match camera: using opponent's own two-axis uniform calibration.\n");
+ else if(estimate_opponent_camera(&match_opponent_camera))
+  fprintf(stderr,"Match camera: estimated opponent projection from the two uniform height rows.\n");
+ else
+  fprintf(stderr,"Match camera: opponent uses field/legacy coordinates; calibrate p for the opponent colour on this camera for precise clearance.\n");
+}
+
+static void sync_penalty_camera(void)
+{
+ struct PenaltyCameraKey key;
+ memset(&key,0,sizeof(key));
+ key.w=sx; key.h=sy; key.colour=botCol;
+ key.field[0]=FIELD_LENGTH_CM; key.field[1]=FIELD_WIDTH_CM;
+ memcpy(key.H,H,sizeof(key.H));
+ key.legacy_y=ref_Y[1]>-1e5 && got_Y==3 && gotCol==1 && heightAdj==1;
+ if(key.legacy_y){
+  for(int i=0;i<2;i++){
+   key.y_offsets[i]=adj_Y[i][botCol];
+   key.y_offsets[2+i]=ref_Y[i];
+  }
+ }
+ /* The opponent height rows can change without invalidating our own p file. */
+ static double saved_height_rows[7];
+ const double rows[]={adj_Y[0][0],adj_Y[0][1],adj_Y[1][0],adj_Y[1][1],
+                      ref_Y[0],ref_Y[1],(double)got_Y};
+ if(memcmp(&key,&penalty_camera_key,sizeof(key))==0){
+  if(AIMode==AI_SOCCER && memcmp(rows,saved_height_rows,sizeof(rows))!=0){
+   memcpy(saved_height_rows,rows,sizeof(rows));sync_match_opponent_camera();
+  }
+  return;
+ }
+ memcpy(saved_height_rows,rows,sizeof(rows));
+ penalty_camera_key=key;
+ penalty_camera_armed=penalty_camera_second=0;
+ penalty_center_check=0;
+ penalty_camera.calibrated=0;
+ if(load_uniform_camera(&key,&penalty_camera)){
+   fprintf(stderr,"Penalty camera: loaded two-axis uniform and ball calibration.\n");
+ }else fprintf(stderr,"Penalty camera: using field homography and current height setting. "
+                "For corner-camera precision, capture the two physical quartile positions with p while AI is off.\n");
+ sync_match_opponent_camera();
+}
+
+static int save_penalty_camera(const struct PenaltyCameraSamples *samples)
+{
+ /* Do not truncate a working calibration on a failed write. */
+ char temp[]=".penalty-camera-XXXXXX";
+ const int fd=mkstemp(temp);
+ if(fd<0)return 0;
+ FILE *f=fdopen(fd,"wb");
+ if(!f){close(fd);unlink(temp);return 0;}
+ const int wrote=fwrite(samples,sizeof(*samples),1,f)==1;
+ const int closed=fclose(f)==0;
+ if(wrote && closed && rename(temp,penalty_camera_file())==0)return 1;
+ unlink(temp);
+ return 0;
+}
+
+static void capture_penalty_camera(struct blob *list)
+{
+ penalty_camera_armed=0;
+ if(doAI!=0 || !gotCol || toggleProc!=0)return;
+ const struct blob *mark=id_coloured_blob2(&skynet,list,botCol);
+ const struct blob *ball=id_coloured_blob2(&skynet,list,2);
+ if(!mark || !ball || mark==ball || mark->x1<=1 || mark->y1<=1 ||
+    mark->x2>=sx-2 || mark->y2>=sy-2 || mark->x2<=mark->x1 || mark->y2<=mark->y1){
+  fprintf(stderr,"Penalty camera: both the full uniform and ball must be visible; press p to retry this pose.\n");
+  return;
+ }
+ double *p=penalty_camera_samples.pos[penalty_camera_second];
+ const double kx=FIELD_LENGTH_CM/(sx-2.),ky=FIELD_WIDTH_CM/(sy-2.);
+ p[0]=(.5*(mark->x1+mark->x2)-1.)*kx; p[1]=(.5*(mark->y1+mark->y2)-1.)*ky;
+ p[2]=(ball->cx-1.)*kx; p[3]=(ball->cy-1.)*ky;
+ if(!penalty_camera_second){
+  penalty_camera_samples.key=penalty_camera_key;
+  penalty_camera_samples.version=1;
+  penalty_camera_second=1;
+  fprintf(stderr,"Penalty camera: first pose recorded. Move uniform center over (75%%,75%%), "
+                 "ball center to (25%%,75%%) from top-left; press p again.\n");
+  return;
+ }
+ struct PistonCameraFrame fitted={0};
+ penalty_camera_second=0;
+ if(!fit_penalty_camera(penalty_camera_samples.pos,&fitted)){
+  fprintf(stderr,"Penalty camera: inconsistent positions; restart with uniform at (25%%,25%%) and ball at (75%%,25%%).\n");
+  return;
+ }
+ penalty_camera=fitted;
+ sync_match_opponent_camera();
+ if(save_penalty_camera(&penalty_camera_samples)){
+  fprintf(stderr,"Penalty camera: calibrated both axes for uniform and ball; saved %s.\n",penalty_camera_file());
+ }else{
+  fprintf(stderr,"Penalty camera: calibration active for this run; could not save %s.\n",penalty_camera_file());
+ }
+}
+
+/* For a field check, place one object at the physical center spot. This
+ * frame uses the same per-pixel projection as an active penalty. */
+static void report_penalty_center(struct blob *list)
+{
+ penalty_center_check=0;
+ const double kx=FIELD_LENGTH_CM/(sx-2.),ky=FIELD_WIDTH_CM/(sy-2.);
+ for(int object=0;object<2;object++){
+  const char *name=object?"ball":"uniform";
+  const struct blob *b=id_coloured_blob2(&skynet,list,object?2:botCol);
+  if(!b || b->x1<=1 || b->y1<=1 || b->x2>=sx-2 || b->y2>=sy-2){
+   fprintf(stderr,"Penalty camera check: %s missing or clipped.\n",name);
+   continue;
+  }
+  const double x=((object?b->cx:.5*(b->x1+b->x2))-1.)*kx;
+  const double y=((object?b->cy:.5*(b->y1+b->y2))-1.)*ky;
+  fprintf(stderr,"Penalty camera check: %s (%.2f, %.2f) cm, offset from field center (%+.2f, %+.2f) cm.\n",
+          name,x,y,x-.5*FIELD_LENGTH_CM,y-.5*FIELD_WIDTH_CM);
+ }
+}
+
+static void draw_penalty_aim(struct image *dst)
+{
+ const struct WheelPenalty *p=&skynet.st.penalty;
+ if(!dst || AIMode!=AI_PENALTY || doAI!=1 || !p->goal_locked)return;
+ const double kx=(sx-2.)/FIELD_LENGTH_CM,ky=(sy-2.)/FIELD_WIDTH_CM;
+ /* Draw from the goal back through the original spot and across the field. */
+ const int gx=skynet.st.side?1:sx-1,gy=(int)lround(1.+.5*FIELD_WIDTH_CM*ky);
+ const int horizontal=fabs(p->ux*kx)>=fabs(p->uy*ky);
+ for(int i=-1;i<=1;i++)
+  drawLine(gx+(horizontal?0:i),gy+(horizontal?i:0),-p->ux*kx,-p->uy*ky,
+           hypot(FIELD_LENGTH_CM,FIELD_WIDTH_CM),0,255,255,dst);
+ const struct blob *m=skynet.st.self;
+ if(!m || !skynet.st.ball || p->holding || skynet.st.state<102 || skynet.st.state>106 ||
+    !isfinite(p->marker_x) || !isfinite(p->marker_y))return;
+ const double hx=skynet.st.turn_heading_x,hy=skynet.st.turn_heading_y;
+ const double cm_per_pixel=hypot(hx/kx,hy/ky);
+ if(cm_per_pixel>0.){
+  const int x=(int)lround(1.+kx*p->marker_x),y=(int)lround(1.+ky*p->marker_y);
+  const int wide=fabs(hx)>=fabs(hy);
+  for(int i=-1;i<=1;i++)
+   drawLine(x+(wide?0:i),y+(wide?i:0),hx,hy,35./cm_per_pixel,255,145,0,dst);
+ }
+}
+
+/* fieldUnwarp2 has already applied the homography and object height
+ * corrections. The same floor point therefore lands on the same pixel for
+ * the controller and the overlay, including with a side or corner camera. */
+static void draw_match_segment(struct image *dst,double x,double y,double tx,double ty,
+                               int r,int g,int b)
+{
+ const double kx=(dst->sx-2.)/FIELD_LENGTH_CM,ky=(dst->sy-2.)/FIELD_WIDTH_CM;
+ if(!isfinite(x) || !isfinite(y) || !isfinite(tx) || !isfinite(ty))return;
+ const int px=(int)lround(1.+x*kx),py=(int)lround(1.+y*ky);
+ const double vx=lround(1.+tx*kx)-px,vy=lround(1.+ty*ky)-py;
+ const double length=hypot(vx,vy);
+ if(length<1.)return;
+ const int horizontal=fabs(vx)>=fabs(vy);
+ for(int i=-1;i<=1;i++)
+  drawLine(px+(horizontal?0:i),py+(horizontal?i:0),vx,vy,(length+1.)/length,r,g,b,dst);
+}
+
+static void draw_match_aim(struct image *dst)
+{
+ if(!dst || AIMode!=AI_SOCCER || doAI!=1 || skynet.st.state!=6 || dst->sx<=2 || dst->sy<=2)return;
+ const struct ChaseData *c=&skynet.st.chase;
+ /* The shot gets a line only when the turn is finished and the strike
+  * has actually started. Keep its launch point fixed as the ball rolls. */
+ if(!c->kick_started || c->last_seen!=c->now || !(c->match_outlet_distance>0.))return;
+ const double bx=c->match_line_bx,by=c->match_line_by;
+ const double tx=bx+c->match_outlet_distance*c->kick_x,ty=by+c->match_outlet_distance*c->kick_y;
+ const double back=hypot(FIELD_LENGTH_CM,FIELD_WIDTH_CM);
+ draw_match_segment(dst,tx,ty,bx-back*c->kick_x,by-back*c->kick_y,0,255,255);
+}
 
 /*********************************************************************
 Image processing setup and frame processing loop
@@ -131,6 +473,9 @@ int imageCaptureStartup(char *devName, int rx, int ry, int own_col, int AI_mode)
  AIMode=AI_mode;
  botCol=own_col;
 
+/* AI_TRACE_BEGIN */
+ fprintf(stderr,"[AI trace] Diagnostic build active; r/t will trace the next three frames.\n");
+/* AI_TRACE_END */
  fprintf(stderr,"Camera initialization!\n");
  // Initialize the webcam
  webcam=initCam(devName,rx,ry);
@@ -215,9 +560,23 @@ void FrameGrabLoop(void)
   /***************************************************
    Grab the current frame from the webcam
   ***************************************************/
+  const int frame_before_grab=frameNo;
+/* AI_TRACE_BEGIN */
+  const int trace_frame=ai_trace_frames>0;
+  if (trace_frame) {
+   ai_trace_frames--;
+   fprintf(stderr,"[AI trace] frame begin: doAI=%d state=%d H=%s gotbg=%d gotCol=%d got_Y=%d toggleProc=%d\n",
+           doAI,skynet.st.state,H?"set":"NULL",gotbg,gotCol,got_Y,toggleProc);
+   fprintf(stderr,"[AI trace] entering getFrame\n");
+  }
+/* AI_TRACE_END */
   big=&bigIm[0];
   getFrame(webcam,sx,sy);
   ox=420;
+/* AI_TRACE_BEGIN */
+  if (trace_frame)
+   fprintf(stderr,"[AI trace] getFrame returned: frameNo=%d -> %d\n",frame_before_grab,frameNo);
+/* AI_TRACE_END */
   oy=1;
 
   if (toggleProc==4)        // Colour calibration step
@@ -381,6 +740,7 @@ void FrameGrabLoop(void)
     deleteImage(t3);
 #endif      
     
+   if(uses_shot_camera())sync_penalty_camera();
    fieldUnwarp2();
 
 #ifdef __DEBUG
@@ -399,6 +759,15 @@ void FrameGrabLoop(void)
 /////////  END TESTING CODE  ////////
 
    labIm=blobDetect2(&blobs,&nblobs);
+   if(uses_shot_camera() && penalty_camera_armed && frameNo!=frame_before_grab)
+    capture_penalty_camera(blobs);
+   if(uses_shot_camera() && penalty_center_check && frameNo!=frame_before_grab)
+    report_penalty_center(blobs);
+/* AI_TRACE_BEGIN */
+   if (trace_frame)
+    fprintf(stderr,"[AI trace] detection returned: count=%d list=%s doAI=%d state=%d\n",
+            nblobs,blobs?"present":"NULL",doAI,skynet.st.state);
+/* AI_TRACE_END */
 //   labIm=NULL;            // To test without blob detection
 //   blobs=NULL;
       
@@ -410,11 +779,56 @@ void FrameGrabLoop(void)
    //  code determines are needed.
    // doAI=2 is the loop used for bot-height calibration, it still calls the function that identifies blobs, so
    //  the blob ids are also set.   
+   // AI-assisted: both moving controllers need to know about missed frames.
+   // A failed grab leaves the previous pixels available for display only.
+   const int tracking_active=doAI==1 && uses_shot_camera();
+   if (blobs || tracking_active)
+   {
+/* AI_TRACE_BEGIN */
+    if (trace_frame)
+     fprintf(stderr,"[AI trace] dispatch: %s; state=%d\n",
+             doAI==1?"entering runAI":doAI==2?"entering calibration callback":"AI disabled",skynet.st.state);
+/* AI_TRACE_END */
+    if (doAI==1) {
+     struct blob *observed=(tracking_active && frameNo==frame_before_grab)?NULL:blobs;
+     if(uses_shot_camera()){
+      /* fieldUnwarp2 already projected the active controller's coloured pixels.
+       * Pass identity maps so tracking, rendered labels, and commands agree. */
+      struct PistonCameraFrame ground={0};
+      ground.labels=observed?labIm:NULL;
+      ground.calibrated=penalty_camera.calibrated;
+      ground.field_rgb=fieldIm;
+      for(int channel=0;channel<3;channel++)
+       ground.marker_rgb[channel]=(unsigned char)Mrgb[botCol][channel];
+      ground.marker_scale[0]=ground.marker_scale[1]=1.;
+      ground.ball_scale[0]=ground.ball_scale[1]=1.;
+      if(frameNo!=frame_before_grab && AIMode==AI_SOCCER){
+       observe_goal_line(-1,ground.calibrated,&ground.match_goals[0]);
+       observe_goal_line( 1,ground.calibrated,&ground.match_goals[1]);
+      }else if(frameNo!=frame_before_grab && AIMode==AI_CHASE){
+       struct GoalLineObservation goal={0};
+       observe_goal_line(skynet.st.chase.shot_goal_dir,ground.calibrated,&goal);
+       ground.goal_view_complete=goal.complete;ground.goal_ball_seen=goal.seen;
+       ground.goal_ball_x=goal.x;ground.goal_ball_y=goal.y;
+      }
+      skynet.runAI(&skynet,observed,&ground);
+     }else skynet.runAI(&skynet,observed,NULL);
+    }
+    else if (doAI==2) skynet.calibrate(&skynet,blobs);
+/* AI_TRACE_BEGIN */
+    if (trace_frame)
+     fprintf(stderr,"[AI trace] dispatch returned: doAI=%d state=%d\n",doAI,skynet.st.state);
+/* AI_TRACE_END */
+   }
    if (blobs)
    {
-    if (doAI==1) skynet.runAI(&skynet,blobs,NULL);
-    else if (doAI==2) skynet.calibrate(&skynet,blobs);
     blobIm=renderBlobs(labIm,blobs);
+    draw_penalty_aim(blobIm);
+    if(frameNo!=frame_before_grab)draw_match_aim(blobIm);
+/* AI_TRACE_BEGIN */
+    if (trace_frame)
+     fprintf(stderr,"[AI trace] render returned: doAI=%d got_Y=%d\n",doAI,got_Y);
+/* AI_TRACE_END */
     // Render anything in the display list
     dp=skynet.DPhead;
     while (dp)
@@ -434,6 +848,13 @@ void FrameGrabLoop(void)
    }
    deleteImage(labIm);
   }
+/* AI_TRACE_BEGIN */
+  if (trace_frame) {
+   if (!H) fprintf(stderr,"[AI trace] this frame skipped field/AI processing: H is NULL\n");
+   else if (!blobs) fprintf(stderr,"[AI trace] no blobs for this frame\n");
+   fprintf(stderr,"[AI trace] processing block finished: doAI=%d state=%d\n",doAI,skynet.st.state);
+  }
+/* AI_TRACE_END */
   
   ////////////////////////////////////////////////////////////////////
   // Render whatever we are going to display onto the texture image
@@ -575,6 +996,18 @@ void fieldUnwarp2()
  double dp0,dp1,dp2,dp3;
  double mx0,mx1,mx2,mx3,my0,my1,my2,my3;
  int huIdx;
+ const int shot_xy=uses_shot_camera() && (doAI==1 || penalty_center_check) && penalty_camera.calibrated;
+ const int opp_xy=AIMode==AI_SOCCER && (doAI==1 || penalty_center_check) && match_opponent_camera.calibrated;
+ /* cm affine map expressed in rectified pixel units (field starts at 1,1). */
+ const double kx=(sx-2.)/FIELD_LENGTH_CM,ky=(sy-2.)/FIELD_WIDTH_CM;
+ const double *ms=penalty_camera.marker_scale,*bs=penalty_camera.ball_scale;
+ const double marker_x=1.-ms[0]+kx*penalty_camera.marker_shift[0];
+ const double marker_y=1.-ms[1]+ky*penalty_camera.marker_shift[1];
+ const double ball_x=1.-bs[0]+kx*penalty_camera.ball_shift[0];
+ const double ball_y=1.-bs[1]+ky*penalty_camera.ball_shift[1];
+ const double *os=match_opponent_camera.marker_scale;
+ const double opponent_x=1.-os[0]+kx*match_opponent_camera.marker_shift[0];
+ const double opponent_y=1.-os[1]+ky*match_opponent_camera.marker_shift[1];
  int chubby=1;      // Fill in center pixel +/- chubby pixels on either side, above, and below.
  
  if (Hinv==NULL) {fprintf(stderr,"fieldUnwarp2(): No homography matix data - something is wrong!\n"); return;}
@@ -591,7 +1024,7 @@ void fieldUnwarp2()
  mx3=cos(Mhues[3]);
  my3=sin(Mhues[3]);
   
-#pragma omp parallel for schedule(dynamic,32) private(i,j,px,py,pw,dx,dy,R,G,B,r1,g1,b1,r2,g2,b2,r3,g3,b3,r4,g4,b4)
+#pragma omp parallel for schedule(dynamic,32) private(i,j,px,py,pw,dx,dy,R,G,B,r1,g1,b1,r2,g2,b2,r3,g3,b3,r4,g4,b4,Hu,S,V,vx,vy,huIdx,dp0,dp1,dp2,dp3,adj,dmin,dmax,pink)
  for (j=0;j<sy;j++)
   for (i=0;i<sx;i++)
   {
@@ -688,6 +1121,14 @@ void fieldUnwarp2()
     } // End if (fabs...
      
      py=py+adj;
+     /* Repair the roof/ball parallax before cropping to the playfield. A
+      * camera outside a corner can see a roof which H alone maps outside. */
+     if(opp_xy && huIdx==1-botCol){
+      px=px*os[0]+opponent_x; py=py*os[1]+opponent_y;
+     }else if(shot_xy){
+      if(huIdx==botCol){px=px*ms[0]+marker_x; py=py*ms[1]+marker_y;}
+      else if(huIdx==2){px=px*bs[0]+ball_x; py=py*bs[1]+ball_y;}
+     }
      if (py>sy-1) py=sy-1;
      if (py<0) py=0;
      
@@ -1289,6 +1730,22 @@ struct image *blobDetect2(struct blob **blob_list, int *nblobs)
  return(labIm);
 } 
 
+/* AI-assisted: offsets.dat and fieldUnwarp2 index by colour (blue=0, red=1).
+ * Detection labels identify self/opponent, which swap when playing as red. */
+static void record_height_sample(int row,const struct blob *ball,const struct blob *list)
+{
+ const struct blob *own=NULL,*opponent=NULL;
+ for(const struct blob *p=list;p;p=p->next){
+  if(p->idtype==1)own=p;
+  if(p->idtype==2)opponent=p;
+ }
+ if(!own)return;
+ ref_Y[row]=ball->cy;
+ adj_Y[row][botCol]=own->cy;
+ // A single robot can be used to calibrate both colours at the same height.
+ adj_Y[row][1-botCol]=opponent?opponent->cy:own->cy;
+}
+
 struct image *renderBlobs(struct image *labels, struct blob *list)
 {
  //////////////////////////////////////////////////////////////////////////////////////////////
@@ -1308,7 +1765,7 @@ struct image *renderBlobs(struct image *labels, struct blob *list)
  //////////////////////////////////////////////////////////////////////////////////////////////
 
  int i,j;
- struct blob *p, *q;
+ struct blob *p;
  struct image *blobIm;
  double cR,cG,cB;
  double *labRGB;
@@ -1379,38 +1836,8 @@ struct image *renderBlobs(struct image *labels, struct blob *list)
     cR=255;
     cG=255;
     cB=0;
-    if (got_Y==1&&ref_Y[0]<-1e5)        // Catch all reference values ar top
-    {
-     ref_Y[0]=p->cy;
-     q=list;
-     while (q!=NULL)
-     {
-      if (q->idtype==1)
-       if (adj_Y[0][0]<-1e5)
-        adj_Y[0][0]=q->cy;
-      if (q->idtype==2)
-       if (adj_Y[0][1]<-1e5)
-        adj_Y[0][1]=q->cy;
-      q=q->next;
-     }
-     if (adj_Y[0][1]<-1e-5) adj_Y[0][1]=adj_Y[0][0];
-    }
-    if (got_Y==2&&ref_Y[1]<-1e5)        // Catch all reference values at bottom
-    {
-     ref_Y[1]=p->cy;
-     q=list;
-     while (q!=NULL)
-     {
-      if (q->idtype==1)
-       if (adj_Y[1][0]<-1e5)
-        adj_Y[1][0]=q->cy;
-      if (q->idtype==2)
-       if (adj_Y[1][1]<-1e5)
-        adj_Y[1][1]=q->cy;
-      q=q->next;
-     }
-     if (adj_Y[1][1]<-1e-5) adj_Y[1][1]=adj_Y[1][0];
-    }
+    if ((got_Y==1 || got_Y==2) && ref_Y[got_Y-1]<-1e5)
+     record_height_sample(got_Y-1,p,list);
    }
    else if (p->idtype==1)	// This blob is our own bot
    {
@@ -1468,10 +1895,10 @@ struct image *renderBlobs(struct image *labels, struct blob *list)
  if (got_Y==2&&ref_Y[1]>-1e5&&ref_Y[0]>-1e5&&adj_Y[0][0]>-1e5&&adj_Y[0][1]>-1e5&&adj_Y[1][0]>-1e5&&adj_Y[1][1]>-1e5)
  {
   fprintf(stderr,"Saving offsets for perspective correction.\n");
-  fprintf(stderr,"Adjustment amounts for bot 1\n");
+  fprintf(stderr,"Adjustment amounts for blue robot\n");
   fprintf(stderr,"At upper-field (h=%f), bot is at %f, adjustment=%f\n",ref_Y[0],adj_Y[0][0],ref_Y[0]-adj_Y[0][0]);
   fprintf(stderr,"At lower-field (h=%f), bot is at %f, adjustment=%f\n",ref_Y[1],adj_Y[1][0],ref_Y[1]-adj_Y[1][0]);
-  fprintf(stderr,"Adjustment amounts for bot 2\n");
+  fprintf(stderr,"Adjustment amounts for red robot\n");
   fprintf(stderr,"At upper-field (h=%f), bot is at %f, adjustment=%f\n",ref_Y[0],adj_Y[0][1],ref_Y[0]-adj_Y[0][1]);
   fprintf(stderr,"At lower-field (h=%f), bot is at %f, adjustment=%f\n",ref_Y[1],adj_Y[1][1],ref_Y[1]-adj_Y[1][1]);
   f=fopen("offsets.dat","w");
@@ -1665,6 +2092,12 @@ void kbHandler(unsigned char key, int x, int y)
  int mod;
  
  mod=0;
+/* AI_TRACE_BEGIN */
+ const int trace_key=(key=='r'||key=='t'||key=='R'||key=='T');
+ const int trace_old_doAI=doAI;
+ if (trace_key)
+  fprintf(stderr,"[AI trace] received key '%c': doAI=%d state=%d\n",key,doAI,skynet.st.state);
+/* AI_TRACE_END */
  
  // Exit!
  if (key=='q') 
@@ -1688,9 +2121,47 @@ void kbHandler(unsigned char key, int x, int y)
   exit(0);
  }
 
+ /* Capture two reference poses while manually setting up the field. Only
+  * the first fresh frame after the key press may supply the sample. */
+ if(key=='p' && uses_shot_camera()){
+  penalty_center_check=0;
+  if(doAI!=0 || !H || !gotCol || toggleProc!=0){
+   fprintf(stderr,"Penalty camera: load corners/colours and disable AI before capturing a pose.\n");
+  }else{
+   sync_penalty_camera();
+   penalty_camera_armed=1;
+   if(!penalty_camera_second)fprintf(stderr,"Penalty camera: capturing uniform (25%%,25%%), ball (75%%,25%%) from top-left.\n");
+  }
+ }
+ if(key=='P' && uses_shot_camera()){
+  if(doAI!=0 || !H || !gotCol || toggleProc!=0 || penalty_camera_armed){
+   fprintf(stderr,"Penalty camera check: load corners/colours, finish the capture and disable AI first.\n");
+  }else{
+   sync_penalty_camera();
+   penalty_center_check=1;
+   fprintf(stderr,"Penalty camera check: %s; compare the object on the physical center spot with its reported offset.\n",
+           penalty_camera.calibrated?"two-axis correction active":"floor/legacy calibration active");
+  }
+ }
+ if(key=='t' || key=='r' || key=='o'){
+  penalty_camera_armed=0; penalty_camera_second=0; penalty_center_check=0;
+ }
  // Toggle AI processing on/off
+ if(key=='t' && AIMode==AI_SOCCER && doAI==1){
+  // Starter identification uses continuous drive, unlike later timed leases.
+  // Stop that drive as soon as control is paused.
+  skynet.st.chase.brake_confirmed=BT_chase_brake()==0;
+  skynet.st.chase.opening_active=0;
+ }
  if (key=='t') if (doAI==1) doAI=0; else if (doAI==0) doAI=1;		// Ignores doAI=2 (calibration)
  if (key=='r') {setupAI(AIMode,botCol,&skynet); doAI=0;}		// Resets the state of the AI (may need full reset)
+/* AI_TRACE_BEGIN */
+ if (trace_key) {
+  ai_trace_frames=3;
+  fprintf(stderr,"[AI trace] key '%c' handled: doAI=%d -> %d state=%d\n",key,trace_old_doAI,doAI,skynet.st.state);
+  if (key=='R'||key=='T') fprintf(stderr,"[AI trace] uppercase key received; original controls use lowercase r/t\n");
+ }
+/* AI_TRACE_END */
 
  // Controls for recording the corners of the playing field
  if (key=='z')
@@ -1760,10 +2231,10 @@ void kbHandler(unsigned char key, int x, int y)
    fread(&ref_Y[0],2*sizeof(double),1,f);
    fclose(f);
    fprintf(stderr,"Read offset data from file\n");
-   fprintf(stderr,"Adjustment amounts for bot 1\n");
+   fprintf(stderr,"Adjustment amounts for blue robot\n");
    fprintf(stderr,"At upper-field (h=%f), bot is at %f, adjustment=%f\n",ref_Y[0],adj_Y[0][0],ref_Y[0] -adj_Y[0][0]);
    fprintf(stderr,"At lower-field (h=%f), bot is at %f, adjustment=%f\n",ref_Y[1],adj_Y[1][0],ref_Y[1]-adj_Y[1][0]);
-   fprintf(stderr,"Adjustment amounts for bot 2\n");
+   fprintf(stderr,"Adjustment amounts for red robot\n");
    fprintf(stderr,"At upper-field (h=%f), bot is at %f, adjustment=%f\n",ref_Y[0],adj_Y[0][1],ref_Y[0]-adj_Y[0][1]);
    fprintf(stderr,"At lower-field (h=%f), bot is at %f, adjustment=%f\n",ref_Y[1],adj_Y[1][1],ref_Y[1]-adj_Y[1][1]);
    got_Y=3;
@@ -1850,10 +2321,10 @@ void kbHandler(unsigned char key, int x, int y)
  if (key=='f') {if (printFPS==0) printFPS=1; else printFPS=0;}
 
  // Robot robot manual override
- if (key=='i') {if (DIR_FWD==0) {DIR_FWD=1; DIR_L=0; DIR_R=0; DIR_BACK=0; BT_drive(LEFT_MOTOR, RIGHT_MOTOR,75);} else {DIR_FWD=0; BT_all_stop(0);}}
- if (key=='j') {if (DIR_L==0) {DIR_L=1; DIR_R=0; DIR_FWD=0; DIR_BACK=0; BT_turn(LEFT_MOTOR, 50, RIGHT_MOTOR, -50);} else {DIR_L=0; BT_all_stop(0);}}
- if (key=='l') {if (DIR_R==0) {DIR_R=1; DIR_L=0; DIR_FWD=0; DIR_BACK=0; BT_turn(LEFT_MOTOR, -50, RIGHT_MOTOR, 50);} else {DIR_R=0; BT_all_stop(0);}}
- if (key=='k') {if (DIR_BACK==0) {DIR_BACK=1; DIR_L=0; DIR_R=0; DIR_FWD=0; BT_drive(LEFT_MOTOR, RIGHT_MOTOR, -75);} else {DIR_BACK=0; BT_all_stop(0);}}
+ if (key=='i') {if (DIR_FWD==0) {DIR_FWD=1; DIR_L=0; DIR_R=0; DIR_BACK=0; robot_drive_continuous(75,75);} else {DIR_FWD=0; BT_all_stop(0);}}
+ if (key=='j') {if (DIR_L==0) {DIR_L=1; DIR_R=0; DIR_FWD=0; DIR_BACK=0; robot_drive_continuous(-50,50);} else {DIR_L=0; BT_all_stop(0);}}
+ if (key=='l') {if (DIR_R==0) {DIR_R=1; DIR_L=0; DIR_FWD=0; DIR_BACK=0; robot_drive_continuous(50,-50);} else {DIR_R=0; BT_all_stop(0);}}
+ if (key=='k') {if (DIR_BACK==0) {DIR_BACK=1; DIR_L=0; DIR_R=0; DIR_FWD=0; robot_drive_continuous(-75,-75);} else {DIR_BACK=0; BT_all_stop(0);}}
  if (key=='o') {BT_all_stop(0);doAI=0;}	// <-- Important!
 
  if (key=='1') {if (heightAdj==0) heightAdj=1; else heightAdj=0;}   

@@ -32,6 +32,8 @@
 	
 
 static int debug = 0;
+/* Monotonic timestamp of the dequeued camera image, in seconds. */
+double camera_frame_capture_time = 0.;
 
 
 
@@ -546,6 +548,9 @@ int uvcGrab(struct vdIn *vd)
 	perror("Unable to dequeue buffer");
 	goto err;
     }
+    camera_frame_capture_time = 0.;
+    if ((vd->buf.flags & V4L2_BUF_FLAG_TIMESTAMP_MASK) == V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC)
+        camera_frame_capture_time = vd->buf.timestamp.tv_sec + vd->buf.timestamp.tv_usec * 1e-6;
 
 	/* Capture a single raw frame */
 	if (vd->rawFrameCapture && vd->buf.bytesused > 0) {

@@ -17,61 +17,17 @@
  * 
  * ********************************************************************************************************************/
 #include "btcomm.h"
+#include <poll.h>
+#include <time.h>
 					     
 //#define __BT_debug			// Uncomment to trigger printing of BT messages for debug purposes
 
 // These are required to keep track of messages and help set state
 int message_id_counter=1;		// <-- This is a global message_id counter, used to keep track of
                                 //     messages sent to the EV3
-int *socket_id;				    // <-- Socked identifier for your EV3
+static int ev3_socket=-1;
+int *socket_id=&ev3_socket;                  // Always valid, even when disconnected
 int ref_angle=0;                // <-- Reference angle, once set it makes the current measurement from gyro equal to 0 degrees
-
-int BT_open(const char *device_id)
-{
- //////////////////////////////////////////////////////////////////////////////////////////////////////
- // Open a socket to the specified Lego EV3 device specified by the provided hex ID string
- //
- // Input: The hex string identifier for the Lego EV3 block
- // Returns: 0 on success
- //          -1 otherwise 
- //
- // Derived from bluetooth.c by Don Neumann
- //////////////////////////////////////////////////////////////////////////////////////////////////////
-  
- struct sockaddr_rc addr = { 0 };
- int status;
- socket_id=(int*)malloc(sizeof(int));   
- fprintf(stderr,"Request to connect to device %s\n",device_id);
- 
- *socket_id = socket(AF_BLUETOOTH, SOCK_STREAM, BTPROTO_RFCOMM);
- // set the connection parameters (who to connect to)
- addr.rc_family = AF_BLUETOOTH;
- addr.rc_channel = (uint8_t) 1;
- str2ba(device_id, &addr.rc_bdaddr );
-
- status = connect(*socket_id, (struct sockaddr *)&addr, sizeof(addr));
- if( status == 0 ) {
-	printf("Connection to %s established at socket: %d.\n", device_id, *socket_id);
- }
- if( status < 0 ) {
-       perror("Connection attempt failed ");
-       return(-1);
- }
- return 0;
-}
-
-
-int BT_close()
-{
- /////////////////////////////////////////////////////////////////////////////////////////////////////
- // Close the communication socket to the EV3
- /////////////////////////////////////////////////////////////////////////////////////////////////////  
- fprintf(stderr,"Request to close connection to device at socket id %d\n",*socket_id);
- close(*socket_id);
- free(socket_id);
- return 0;
-}
-
 
 int BT_setEV3name(const char *name)
 {
@@ -389,58 +345,118 @@ int BT_motor_port_stop(char port_ids, int brake_mode)
 }
 
 
-int BT_all_stop(int brake_mode){
- //////////////////////////////////////////////////////////////////////////////////////////////////////
- // Stops all motor ports - provided for convenience, of course you can do the same with the 
- // functions above.
- //
- // Inputs: brake_mode: 0 -> roll to stop, 1 -> active brake (uses battery power)
- // Returns: 0 on success
- //          -1 otherwise
- //////////////////////////////////////////////////////////////////////////////////////////////////////
-
- void *p;
- unsigned char *cp;
- char reply[1024];
- char port_ids = MOTOR_A|MOTOR_B|MOTOR_C|MOTOR_D;
- unsigned char cmd_string[11]={0x09,0x00, 0x00,0x00, 0x00,  0x00,0x00,  0xA3,   0x00,    0x00,       0x00};
- //                           |length-2| | cnt_id | |type| | header |  |stop|   |layer|  |port ids|  |brake|
-
- // Set message count id
- p=(void *)&message_id_counter;
- cp=(unsigned char *)p;
- cmd_string[2]=*cp;
- cmd_string[3]=*(cp+1);
-  
- cmd_string[9]=port_ids;
- cmd_string[10]=brake_mode;
-
-#ifdef __BT_debug
- fprintf(stderr,"BT_all_stop command string:\n");
- for(int i=0; i<11; i++)
- {
-  fprintf(stderr,"%X, ",cmd_string[i]&0xff);
- }
- fprintf(stderr,"\n");
-#endif
-
- write(*socket_id,&cmd_string[0],11);
- read(*socket_id,&reply[0],1023);
- message_id_counter++;
-
- if (reply[4]==0x02){
-#ifdef __BT_debug
-  fprintf(stderr,"BT_drive command(): Command successful\n");
-#endif
- }
- else{
-  fprintf(stderr,"BT_drive command(): Command failed\n");
-  return(-1);
- }
-
- return(0);
+/* Byte Squeezer: STOP and timed motor commands request zero global reply bytes.
+ * Their five-byte EV3 acknowledgement ends at the status byte (offset 4).
+ * Apply one deadline to sending the command and receiving its acknowledgement.
+ */
+static long long motor_clock_ms(void)
+{
+ struct timespec now;
+ if (clock_gettime(CLOCK_MONOTONIC,&now)<0) return -1;
+ return (long long)now.tv_sec*1000 + now.tv_nsec/1000000;
 }
 
+static int transfer_motor_bytes(int sending, unsigned char *bytes, size_t count,
+                                long long deadline, size_t *done)
+{
+ struct pollfd peer={*socket_id,(short)(sending ? POLLOUT : POLLIN),0};
+ *done=0;
+ while (*done<count) {
+  const long long now=motor_clock_ms();
+  if (now<0) return -1;
+  if (now>=deadline) { errno=ETIMEDOUT; return -1; }
+  const int ready=poll(&peer,1,(int)(deadline-now));
+  if (ready<0 && errno==EINTR) continue;
+  if (ready<0) return -1;
+  if (!ready) { errno=ETIMEDOUT; return -1; }
+  ssize_t n=sending ? send(peer.fd,bytes+*done,count-*done,MSG_NOSIGNAL|MSG_DONTWAIT)
+                    : recv(peer.fd,bytes+*done,count-*done,MSG_DONTWAIT);
+  if (n<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK)) continue;
+  if (!n) errno=ECONNRESET;
+  if (n<=0) return -1;
+  *done+=(size_t)n;
+ }
+ return 0;
+}
+
+static void close_motor_stream(void)
+{
+ close(*socket_id);
+ *socket_id=-1;
+}
+
+static int send_motor_reply(unsigned char *cmd, size_t size, unsigned char *result,
+                            size_t result_size, int timeout_ms)
+{
+ unsigned char reply[1024];
+ size_t done;
+ if (!socket_id || *socket_id<0) return -1;
+ const long long start=motor_clock_ms();
+ if (start<0) return -1;
+ const long long deadline=start+timeout_ms;
+ const unsigned int id=(unsigned int)message_id_counter & 0xffffu;
+ message_id_counter=(int)((id+1u) & 0xffffu);
+ cmd[2]=id & 0xff;
+ cmd[3]=id >> 8;
+
+ if (transfer_motor_bytes(1,cmd,size,deadline,&done)<0) {
+  const int keep_stream=(errno==ETIMEDOUT && done==0);
+  perror("EV3 motor command send");
+  /* A partial command cannot be followed by a new packet on this stream. */
+  if (!keep_stream) close_motor_stream();
+  return -1;
+ }
+ for (;;) {
+  if (transfer_motor_bytes(0,reply,2,deadline,&done)<0) {
+   const int keep_stream=(errno==ETIMEDOUT && done==0);
+   perror("EV3 motor acknowledgement");
+   /* With no partial frame a later STOP can still receive its own reply. */
+   if (!keep_stream) close_motor_stream();
+   return -1;
+  }
+  const size_t payload=reply[0]+256u*reply[1];
+  if (payload>sizeof(reply)-2) {
+   fprintf(stderr,"EV3 motor acknowledgement exceeds the frame buffer.\n");
+   close_motor_stream();
+   return -1;
+  }
+  if (transfer_motor_bytes(0,reply+2,payload,deadline,&done)<0) {
+   perror("EV3 motor acknowledgement payload");
+   close_motor_stream();
+   return -1;
+  }
+  if (payload<3) {
+   fprintf(stderr,"EV3 motor command %u received an invalid reply length.\n",id);
+   return -1;
+  }
+  const unsigned int reply_id=reply[2]+256u*reply[3];
+  if (id!=reply_id && ((id-reply_id)&0xffffu)<0x8000u) continue;
+  if (reply_id!=id || reply[4]!=0x02) {
+   fprintf(stderr,"EV3 motor command %u received reply ID %u, status 0x%02x.\n",
+           id,reply_id,reply[4]);
+   return -1;
+  }
+  if (payload != 3 + result_size) {
+   fprintf(stderr,"EV3 motor command %u received an invalid reply length.\n",id);
+   return -1;
+  }
+  if (result_size) memcpy(result,reply+5,result_size);
+  return 0;
+ }
+}
+
+static int send_motor_command(unsigned char *cmd, size_t size)
+{
+ return send_motor_reply(cmd,size,NULL,0,1000);
+}
+
+/* Brake (1) or coast (0) all four output ports. */
+int BT_all_stop(int brake_mode)
+{
+ unsigned char cmd[11]={9,0,0,0,0,0,0,opOUTPUT_STOP,0,
+                        MOTOR_A|MOTOR_B|MOTOR_C|MOTOR_D,(unsigned char)brake_mode};
+ return send_motor_command(cmd,sizeof(cmd));
+}
 
 int BT_drive(char lport, char rport, char power){
  ////////////////////////////////////////////////////////////////////////////////////////////////
@@ -635,9 +651,6 @@ int BT_timed_motor_port_start(char port_id, char power, int ramp_up_time, int ru
  // Returns: 0 on success
  //          -1 otherwise
  //////////////////////////////////////////////////////////////////////////////////////////////////
- void *p;
- unsigned char *cp;
- char reply[1024];
  unsigned char cmd_string[22]={0x00,0x00, 0x00,0x00, 0x00,  0x00,0x00,  0x00,  0x00,   0x00,     0x81,0x00, 0x00,0x00,0x00, 0x00,0x00,0x00,  0x00,0x00,0x00,     0x00};
  //                          |length-2| | cnt_id | |type|   |header|    |cmd| |layer| |port ids|  |power|      |ramp up|      |run|           |ramp down|      |brake|
 
@@ -652,12 +665,6 @@ int BT_timed_motor_port_start(char port_id, char power, int ramp_up_time, int ru
   fprintf(stderr,"BT_timed_motor_port_start: Invalid port id value\n");
   return(-1);
  }
-
- // Set message count id
- p=(void *)&message_id_counter;
- cp=(unsigned char *)p;
- cmd_string[2]=*cp;
- cmd_string[3]=*(cp+1);
 
  cmd_string[0]=LC0(20);
  cmd_string[7]=opOUTPUT_TIME_POWER;
@@ -674,40 +681,7 @@ int BT_timed_motor_port_start(char port_id, char power, int ramp_up_time, int ru
  cmd_string[20]=LX_byte2(ramp_down_time);
  cmd_string[21]=0;
 
-#ifdef __BT_debug
- fprintf(stderr,"BT_motor_port_start command string:\n");
- for(int i=0; i<22; i++)
- {
-  fprintf(stderr,"%X, ",cmd_string[i]&0xff);
- }
- fprintf(stderr,"\n");
-#endif
-
- write(*socket_id,&cmd_string[0],22);
- read(*socket_id,&reply[0],1023);
-
- if (reply[4]==0x02){
-#ifdef __BT_debug
-  fprintf(stderr,"BT_motor_port_start command(): Command successful\n");
-#endif
- }
- else{
-  fprintf(stderr,"BT_motor_port_start command(): Command failed\n");
-  return(-1);
- }
-
- if (reply[4]==0x02){
-  fprintf(stderr,"BT_motor_port_start command(): Command successful\n");
-  return(reply[5]!=0);
- }
- else{
-  fprintf(stderr,"BT_motor_port_start command(): Command failed\n");
-  return(-1);
- }
-
- message_id_counter++;
-
- return(0);
+ return send_motor_command(cmd_string,sizeof(cmd_string));
 }
 
 
@@ -717,44 +691,120 @@ int BT_timed_motor_port_start(char port_id, char power, int ramp_up_time, int ru
  * no deliberate stop or sleep occurs between camera frames. A stale host can
  * never extend this command. Existing API calls and chase behaviour are intact.
  */
+static void motor_timed_braked_op(unsigned char *p,int port,int power,int run_ms)
+{
+ p[0]=opOUTPUT_TIME_POWER;p[1]=0;p[2]=port;
+ p[3]=0x81;p[4]=(unsigned char)power;
+ p[5]=0x82;p[6]=0;p[7]=0;             // Zero ramp-up
+ p[8]=0x82;p[9]=run_ms&255;p[10]=(run_ms>>8)&255;
+ p[11]=0x82;p[12]=0;p[13]=0;p[14]=1; // Zero ramp-down, brake at expiry
+}
+
 int BT_timed_motor_pair(char lport, int lpower, char rport, int rpower, int run_ms)
 {
- unsigned char cmd[37]={0}, reply[1024];
+ unsigned char cmd[37]={0};
  const int ports[2]={lport,rport}, powers[2]={lpower,rpower};
  if (!socket_id || *socket_id<0 || lport==rport ||
      (lport!=1 && lport!=2 && lport!=4 && lport!=8) ||
      (rport!=1 && rport!=2 && rport!=4 && rport!=8) ||
      lpower<-100 || lpower>100 || rpower<-100 || rpower>100 ||
      run_ms<1 || run_ms>1000) return -1;
- const unsigned int id=(unsigned int)message_id_counter++ & 0xffff;
- cmd[0]=sizeof(cmd)-2; cmd[2]=id&255; cmd[3]=(id>>8)&255;
- for (int i=0;i<2;i++) {
-  unsigned char *p=cmd+7+15*i;
-  p[0]=opOUTPUT_TIME_POWER; p[1]=0; p[2]=ports[i];
-  p[3]=0x81; p[4]=(unsigned char)powers[i];
-  p[5]=0x82; p[6]=0; p[7]=0;             // No ramp reset
-  p[8]=0x82; p[9]=run_ms&255; p[10]=(run_ms>>8)&255;
-  p[11]=0x82; p[12]=0; p[13]=0; p[14]=1; // No coast-down; active brake
+ cmd[0]=sizeof(cmd)-2;
+ for (int i=0;i<2;i++)motor_timed_braked_op(cmd+7+15*i,ports[i],powers[i],run_ms);
+ return send_motor_command(cmd,sizeof(cmd));
+}
+
+/* AI-assisted: the held wheel defines the penalty pivot. The EV3 VM applies
+ * its active brake before starting the moving wheel. A lost host cannot
+ * leave the moving wheel powered beyond the brick's timer. */
+int BT_timed_pivot(char moving_port,int power,char held_port,int run_ms)
+{
+ if(moving_port==held_port || power==0 || power< -100 || power>100 ||
+    (moving_port!=1 && moving_port!=2 && moving_port!=4 && moving_port!=8) ||
+    (held_port!=1 && held_port!=2 && held_port!=4 && held_port!=8) ||
+    run_ms<1 || run_ms>1000)return -1;
+ unsigned char cmd[26]={0};
+ cmd[0]=sizeof(cmd)-2;
+ cmd[7]=opOUTPUT_STOP;cmd[8]=0;cmd[9]=held_port;cmd[10]=1;
+ motor_timed_braked_op(cmd+11,moving_port,power,run_ms);
+ return send_motor_command(cmd,sizeof(cmd));
+}
+
+/* Execute the wheel operations and a single uninterrupted STEP_POWER on the
+ * brick. A lost reply leaves the result unknown, so never resend the stroke. */
+static int run_piston_program(char piston_port, int power, int motor_degrees,
+                              const unsigned char *wheel_ops, size_t wheel_bytes)
+{
+ const unsigned char piston=(unsigned char)piston_port;
+ if ((piston!=MOTOR_A && piston!=MOTOR_B && piston!=MOTOR_C && piston!=MOTOR_D) ||
+     !power || power< -100 || power>100 || motor_degrees<1 || motor_degrees>32767) return -1;
+
+ /* GET_COUNT uses a zero-based port index; movement uses a bit mask. */
+ const unsigned char port_index = piston==MOTOR_A ? 0 : piston==MOTOR_B ? 1 :
+                                  piston==MOTOR_C ? 2 : 3;
+ enum { max_polls=60 };
+ /* Allow 1.2 seconds for a single turn, 3.6 seconds for three turns. */
+ const int poll_ms=motor_degrees<=360 ? 20 : (motor_degrees+17)/18;
+ const unsigned char piston_ops[]={
+  opOUTPUT_RESET,0,piston,
+  opOUTPUT_GET_COUNT,0,port_index,LV0(4),
+  opOUTPUT_STEP_POWER,0,piston,LC1_byte0(),(unsigned char)power,0,
+       LC2_byte0(),(unsigned char)LX_byte1(motor_degrees),
+       (unsigned char)LX_byte2(motor_degrees),0,1,
+  opMOVE8_8,LC1_byte0(),max_polls,LV0(8),
+  opTIMER_WAIT,LC2_byte0(),LX_byte1(poll_ms),LX_byte2(poll_ms),LV0(0), /* Loop starts here. */
+  opTIMER_READY,LV0(0),
+  opOUTPUT_TEST,0,piston,GV0(4),
+  opJR_FALSE,GV0(4),LC0(7),          /* Ready: skip decrement and loop branch. */
+  opSUB8,LV0(8),LC0(1),LV0(8),
+  opJR_TRUE,LV0(8),LC0(-21),         /* Busy: wait for the next sample. */
+  opOUTPUT_STOP,0,piston,1,
+  opOUTPUT_GET_COUNT,0,port_index,GV0(0),
+  opSUB32,GV0(0),LV0(4),GV0(0)       /* Report signed encoder travel. */
+ };
+ /* At most two 15-byte TIME_POWER operations precede the piston sequence. */
+ unsigned char cmd[7+30+sizeof(piston_ops)]={0,0,0,0,0,5,9<<2};
+ const size_t len=7+wheel_bytes+sizeof(piston_ops);
+ memcpy(cmd+7,wheel_ops,wheel_bytes);
+ memcpy(cmd+7+wheel_bytes,piston_ops,sizeof(piston_ops));
+ cmd[0]=(unsigned char)(len-2);
+ unsigned char result[5];
+ if (send_motor_reply(cmd,len,result,sizeof(result),poll_ms*max_polls+1000)<0)
+  return -1;
+ const int travel=result[0] | result[1]<<8 | result[2]<<16 |
+                  ((int)(signed char)result[3] * 16777216);
+ const int target=power>0 ? motor_degrees : -motor_degrees;
+ /* Allow a few encoder counts for braking at full power. Requiring measured
+  * motion also catches an empty port that reported 'ready' throughout. */
+ const int tolerance = motor_degrees<60 ? motor_degrees/5 : 12;
+ if (result[4] || travel < target-tolerance || travel > target+tolerance) {
+  fprintf(stderr,"EV3 piston: measured %d of %+d motor degrees (busy=%u).\n",
+          travel,target,(unsigned int)result[4]);
+  return -1;
  }
- size_t sent=0, received=0, wanted=2;
- while (sent<sizeof(cmd)) {
-  ssize_t n=send(*socket_id,cmd+sent,sizeof(cmd)-sent,MSG_NOSIGNAL);
-  if (n<0 && errno==EINTR) continue;
-  if (n<=0) return -1;
-  sent+=(size_t)n;
- }
- // Read the complete framed reply, including short stream reads.
- while (received<wanted) {
-  ssize_t n=read(*socket_id,reply+received,wanted-received);
-  if (n<0 && errno==EINTR) continue;
-  if (n<=0) return -1;
-  received+=(size_t)n;
-  if (received==2) {
-   wanted=2+reply[0]+256u*reply[1];
-   if (wanted<5 || wanted>sizeof(reply)) return -1;
-  }
- }
- return (reply[2]==cmd[2] && reply[3]==cmd[3] && reply[4]==0x02) ? 0 : -1;
+ return 0;
+}
+
+int BT_piston_cycle(char piston_port, char drive_ports, int power, int motor_degrees)
+{
+ const unsigned char drive=(unsigned char)drive_ports;
+ if (!drive || (drive & ~0x0f) || (drive & piston_port)) return -1;
+ const unsigned char brake[]={opOUTPUT_STOP,0,drive,1};
+ return run_piston_program(piston_port,power,motor_degrees,brake,sizeof(brake));
+}
+
+int BT_rolling_piston_cycle(char piston_port,int piston_power,int motor_degrees,
+                            char left_port,int left_power,char right_port,int right_power,int drive_ms)
+{
+ if ((left_port!=MOTOR_A && left_port!=MOTOR_B && left_port!=MOTOR_C && left_port!=MOTOR_D) ||
+     (right_port!=MOTOR_A && right_port!=MOTOR_B && right_port!=MOTOR_C && right_port!=MOTOR_D) ||
+     left_port==right_port || left_port==piston_port || right_port==piston_port ||
+     left_power< -100 || left_power>100 || right_power< -100 || right_power>100 ||
+     drive_ms<1 || drive_ms>1000) return -1;
+ unsigned char drive[30];
+ motor_timed_braked_op(drive,left_port,left_power,drive_ms);
+ motor_timed_braked_op(drive+15,right_port,right_power,drive_ms);
+ return run_piston_program(piston_port,piston_power,motor_degrees,drive,sizeof(drive));
 }
 
 int BT_timed_motor_port_start_v2(char port_id, char power, int time){
@@ -2091,3 +2141,122 @@ int BT_restore_previous_display(int no){
  return (0);
 }
 
+
+
+/* AI-assisted, chase mode. Keep a pending RFCOMM connection separate from
+ * the motor socket. Only a request to brake can reconnect. No drive packet
+ * is queued or repeated, even if the previous command lost its reply. */
+#define BT_CONNECT_DEADLINE_MS 5000
+#define BT_RETRY_INTERVAL_MS 1500
+static struct sockaddr_rc target;
+static char target_name[18];
+static int target_set;
+static int pending_socket=-1;
+static long long next_attempt_ms,connect_deadline_ms,last_error_log_ms=-1;
+
+static void close_pending_connection(void)
+{
+ if(pending_socket>=0)close(pending_socket);
+ pending_socket=-1;
+}
+
+static int connection_failed(int error,long long now)
+{
+ close_pending_connection();
+ next_attempt_ms=now+BT_RETRY_INTERVAL_MS;
+ if(last_error_log_ms<0 || now-last_error_log_ms>=5000){
+  fprintf(stderr,"EV3 Bluetooth connection to %s failed: %s\n",target_name,strerror(error));
+  last_error_log_ms=now;
+ }
+ errno=error;
+ return -1;
+}
+
+// Advances one connect attempt. Return 1 when usable, 0 while waiting, -1 on error.
+// Only startup waits for a result; the chase loop polls without blocking.
+static int connect_to_target(int wait)
+{
+ if(!target_set)return -1;
+ long long now=motor_clock_ms();
+ if(now<0)return -1;
+ if(pending_socket<0){
+  if(now<next_attempt_ms)return 0;
+  pending_socket=socket(AF_BLUETOOTH,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,BTPROTO_RFCOMM);
+  if(pending_socket<0)return connection_failed(errno,now);
+  connect_deadline_ms=now+BT_CONNECT_DEADLINE_MS;
+  const int rc=connect(pending_socket,(struct sockaddr *)&target,sizeof(target));
+  if(rc<0 && errno!=EINPROGRESS && errno!=EALREADY && errno!=EINTR && errno!=EAGAIN)
+   return connection_failed(errno,now);
+ }
+ struct pollfd peer={pending_socket,POLLOUT,0};
+ int ready;
+ do {
+  now=motor_clock_ms();
+  if(now<0){close_pending_connection();return -1;}
+  if(now>=connect_deadline_ms)return connection_failed(ETIMEDOUT,now);
+  ready=poll(&peer,1,wait?(int)(connect_deadline_ms-now):0);
+ }while(ready<0 && errno==EINTR && wait);
+ if(ready<0 && errno==EINTR)return 0;
+ if(ready<0)return connection_failed(errno,now);
+ if(!ready)return wait?connection_failed(ETIMEDOUT,connect_deadline_ms):0;
+ int error=0;
+ socklen_t len=sizeof(error);
+ if(getsockopt(pending_socket,SOL_SOCKET,SO_ERROR,&error,&len)<0)
+  return connection_failed(errno,now);
+ if(error)return connection_failed(error,now);
+ if(!(peer.revents&POLLOUT) || (peer.revents&(POLLHUP|POLLERR|POLLNVAL)))
+  return connection_failed(ENOTCONN,now);
+ // Legacy API callers use blocking read/write. Only connect needs O_NONBLOCK.
+ const int flags=fcntl(pending_socket,F_GETFL);
+ if(flags<0 || fcntl(pending_socket,F_SETFL,flags&~O_NONBLOCK)<0)
+  return connection_failed(errno,now);
+ *socket_id=pending_socket;
+ pending_socket=-1;
+ last_error_log_ms=-1;
+ fprintf(stderr,"Connection to %s established at socket: %d.\n",target_name,*socket_id);
+ return 1;
+}
+
+int BT_open(const char *device_id)
+{
+ BT_close();
+ if(!device_id || strlen(device_id)!=17 || str2ba(device_id,&target.rc_bdaddr)!=0){
+  fprintf(stderr,"Invalid EV3 Bluetooth address.\n");
+  return -1;
+ }
+ target.rc_family=AF_BLUETOOTH;
+ target.rc_channel=1;
+ memcpy(target_name,device_id,sizeof(target_name));
+ target_set=1;
+ next_attempt_ms=0;
+ last_error_log_ms=-1;
+ fprintf(stderr,"Request to connect to device %s\n",target_name);
+ return connect_to_target(1)==1?0:-1;
+}
+
+int BT_close(void)
+{
+ target_set=0;  // A deliberate close must cancel pending and future retries.
+ close_pending_connection();
+ if(*socket_id>=0){
+  fprintf(stderr,"Request to close connection to device at socket id %d\n",*socket_id);
+  close_motor_stream();
+ }
+ return 0;
+}
+
+int BT_chase_brake(void)
+{
+ const int reconnect=*socket_id<0;
+ if(reconnect && connect_to_target(0)!=1)return -1;
+ if(BT_all_stop(1)==0){
+  if(reconnect)fprintf(stderr,"Chase Bluetooth: brake acknowledged after reconnect.\n");
+  return 0;
+ }
+ // Some stream errors close the socket in send_motor_command. Close a
+ // still-open stream with a missing/rejected brake ACK before trying again.
+ if(*socket_id>=0)close_motor_stream();
+ const long long now=motor_clock_ms();
+ if(now>=0)next_attempt_ms=now+BT_RETRY_INTERVAL_MS;
+ return -1;
+}
