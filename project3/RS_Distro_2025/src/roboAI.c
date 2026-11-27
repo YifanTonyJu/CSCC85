@@ -564,7 +564,7 @@ int setupAI(int mode, int own_col, struct RoboAI *ai)
  memset(&ai->st.wheel_trim,0,sizeof(ai->st.wheel_trim));
  switch (mode) {
  case AI_SOCCER:
-	fprintf(stderr,"Match controller: match-press-defense-v32\n");
+	fprintf(stderr,"Match controller: match-open-goal-v49\n");
         {
          const char *setting=getenv("ROBO_OPPONENT_CM");
          char *end=NULL;
@@ -646,7 +646,8 @@ void AI_calibrate(struct RoboAI *ai, struct blob *blobs)
  * playing logic
  * ************************************************************************/
 /* A manually placed kickoff uses the known inward-facing setup. */
-enum { MATCH_PLACED_KICKOFF = 216, MATCH_DRIBBLE_CW = 217, MATCH_DRIBBLE_CCW = 218, MATCH_AIM_AFTER_PASS = 219, MATCH_CARRY_IN = 220, MATCH_COLLISION = 221 };
+enum { MATCH_PLACED_KICKOFF = 216, MATCH_DRIBBLE_CW = 217, MATCH_DRIBBLE_CCW = 218, MATCH_AIM_AFTER_PASS = 219, MATCH_CARRY_IN = 220, MATCH_COLLISION = 221, MATCH_EDGE_SWEEP = 222,
+       MATCH_RUSH_UNKNOWN, MATCH_RUSH_DIAGONAL, MATCH_RUSH_SAME, MATCH_PUSH_AHEAD, MATCH_CHASE_PUSH, MATCH_DIAGONAL_SWEEP_IN, MATCH_KICKOFF_SWIPE, MATCH_SAME_FINISH, MATCH_LOOSE_CHALLENGE };
 
 /* The match exposes states 1..99. During its synchronous controller callback
  * it shares the chase navigation/strike states 201..299. State 13 measures
@@ -1992,7 +1993,7 @@ static void chase_recover(struct RoboAI *ai,const char *reason)
   c->brake_confirmed=BT_chase_brake()==0;
   c->retry_at=c->now+CHASE_RETRY_SEC;
  }
- c->last_fork_at=0.;c->collision_defending=0;
+ c->last_fork_at=0.;c->match_intake_at=0.;c->collision_defending=0;c->collision_theirs_since=0.;
  c->wait_reason=reason;c->pulse_active=0;c->opening_active=0;
  ai->st.state=290;
 }
@@ -2083,6 +2084,7 @@ static int chase_observe(struct RoboAI *ai)
   /* At a manually placed corner the corrected center of a cropped jersey
    * can fall just outside the board. Its visible centroid still permits kickoff. */
   if(!c->match_mode || !(ai->st.state==MATCH_PLACED_KICKOFF ||
+     (ai->st.state>=MATCH_RUSH_UNKNOWN && ai->st.state<=MATCH_RUSH_SAME) ||
      (ai->st.state==214 && !c->match_acquiring && c->pulse_active)))return 0;
   c->rx=(ai->st.self->cx-1.)*kx;c->ry=(ai->st.self->cy-1.)*ky;
   if(!isfinite(c->rx) || !isfinite(c->ry))return 0;
@@ -2137,14 +2139,47 @@ static int chase_observe(struct RoboAI *ai)
  c->last_seen=c->now;c->last_bx=c->bx;c->last_by=c->by;
  return 1;
 }
+/* Anchor the first possession commands to the mean wheel duty actually
+ * acknowledged during collection. These intake fields store time and duty. */
+static void match_begin_intake(struct ChaseData *c)
+{
+ const int recent=c->pulse_active && !c->brake_confirmed &&
+     c->now>=c->match_drive_at && c->now<=c->pulse_until+.10 &&
+     c->match_drive_mean>.5*fabs(c->match_drive_diff);
+ c->match_intake_speed=recent?c->match_drive_mean:22.;
+ c->match_intake_at=c->now;
+ fprintf(stderr,"Match: pickup handoff, mean duty %.1f for 350 ms.\n",c->match_intake_speed);
+}
+
+static int match_open_goal_run(const struct ChaseData *c,double *crossing=NULL);
+
+/* Scale both wheels together, preserving the requested turning radius.
+ * Use the same reduced duties for swept-arc checks and motor output. */
+static double match_intake_scale(const struct RoboAI *ai,double left,double right)
+{
+ const struct ChaseData *c=&ai->st.chase;
+ const double age=c->now-c->match_intake_at,mean=.5*(left+right);
+ if(!c->match_mode || c->match_intake_at<=0. || age<0. || mean<=0.)return 1.;
+ const int state=ai->st.state;
+ if(state!=215 && state!=206 && state!=MATCH_DRIBBLE_CW && state!=MATCH_DRIBBLE_CCW &&
+    state!=MATCH_AIM_AFTER_PASS && state!=MATCH_CARRY_IN && state!=MATCH_COLLISION && state!=MATCH_EDGE_SWEEP)return 1.;
+ if(state==206 && left==100. && right==100. && !c->match_clearance && match_open_goal_run(c))return 1.;
+ const double limit=c->match_intake_speed+44.*fmax(0.,age-.35);
+ return fmin(1.,limit/mean);
+}
+
 static int chase_pulse_command(struct RoboAI *ai,double left,double right,int ms,int direct_duty)
 {
  struct ChaseData *c=&ai->st.chase;
- if(left*right<0 &&
+ /* Board sweeps validate the complete arc and intentionally brush the ball. */
+ if(ai->st.state!=MATCH_EDGE_SWEEP && left*right<0 &&
     hypot(c->rx-c->bx,c->ry-c->by)<
     CHASE_BODY_RADIUS_CM+BALL_RADIUS_CM+CHASE_CLEARANCE_CM)return -2;
- const struct WheelPower w=direct_duty ? timed_wheel_duty(ai,left,right,ms) :
-                                               timed_wheel_power(ai,left,right,ms);
+ double l=penalty_clip(left,-100.,100.);
+ if(!direct_duty)l*=DRIVE_LEFT_TRIM;
+ const double r=penalty_clip(right,-100.,100.);
+ const double scale=match_intake_scale(ai,l,r);
+ const struct WheelPower w=timed_wheel_duty(ai,l*scale,r*scale,ms);
  if(robot_drive_timed(w.left,w.right,ms)!=0){
   ai->st.wheel_trim.duration=0.;
   BT_all_stop(1);
@@ -2498,6 +2533,7 @@ static int chase_stroke_end(struct ChaseData *c,const char *reason)
 #define MATCH_FORK_HALF_WINDOW_CM ((CHASE_TIP_SPAN_CM-BALL_RADIUS_CM)/2.)
 
 /* Begin final aim while there is room to bend with both wheels forward. */
+#define MATCH_INWARD_TURN_GAIN 1.20
 #define MATCH_FINISH_DEPTH_CM 48.0
 #define MATCH_FINISH_BAND_CM 2.5
 
@@ -2526,7 +2562,8 @@ static int match_goal_ray(const struct ChaseData *c,double hx,double hy,double t
 /* Keep the goal line chosen at possession, including while the ball stays
  * against the bar. The stopping distance is measured from the robot. */
 static int match_carry_screened(const struct ChaseData *c,double gy,double extra);
-static int match_dribble_arc(struct RoboAI *ai,double left,double right,int ms);
+enum MatchArcMode { MATCH_NORMAL_ARC, MATCH_TIGHT_PASS, MATCH_CONTACT_ARC };
+static int match_dribble_arc(struct RoboAI *ai,double left,double right,int ms,MatchArcMode mode=MATCH_NORMAL_ARC);
 static void match_brake(struct RoboAI *ai);
 
 /* Measure "behind" along the attack, even while the fork is turning.
@@ -2541,6 +2578,30 @@ static int match_defender_trailing(const struct ChaseData *c)
  const double along=((c->ox-c->rx)*dx+(c->oy-c->ry)*dy)/len;
  const double closing=(c->match_opp_vx*dx+c->match_opp_vy*dy)/len;
  return along+.25*fmax(0.,closing)<-opponent_radius(c);
+}
+
+static int match_closing_on_fork(const struct ChaseData *c);
+
+/* A ball can overlap a fork tip even with its center outside the tip.
+ * Project from the ball itself, both now and after one observed heading step. */
+#define MATCH_OPEN_RUN_HALF_CM (CHASE_WALL_TIP_HALF_CM+.5*BALL_RADIUS_CM)
+static int match_open_goal_run(const struct ChaseData *c,double *crossing)
+{
+ if(!c->heading_confirmed || c->match_ball_seen_at!=c->now || c->goal_dir*c->hx<=.05)return 0;
+ const double dx=c->bx-c->rx,dy=c->by-c->ry;
+ const double forward=dx*c->hx+dy*c->hy;
+ const double gap=forward-c->marker_to_bar-BALL_RADIUS_CM;
+ if(forward<=0. || gap< -2.*BALL_RADIUS_CM || gap>12. ||
+    fabs(c->hx*dy-c->hy*dx)>MATCH_OPEN_RUN_HALF_CM)return 0;
+ const double gx=c->goal_dir>0?FIELD_LENGTH_CM:0.;
+ const double hit=c->by+(gx-c->bx)*c->hy/c->hx;
+ if(!match_goal_ray(c,c->hx,c->hy,hit) || match_carry_screened(c,hit,0.) ||
+    match_closing_on_fork(c))return 0;
+ const double step=c->heading_step*WHEEL_RAD;
+ const double hx=c->hx*cos(step)-c->hy*sin(step),hy=c->hy*cos(step)+c->hx*sin(step);
+ if(!match_goal_ray(c,hx,hy,hit))return 0;
+ if(crossing)*crossing=hit;
+ return 1;
 }
 
 static int match_strike(struct RoboAI *ai)
@@ -2579,10 +2640,12 @@ static int match_strike(struct RoboAI *ai)
    fprintf(stderr,"Match 6: contact plane reached; goal mouth %.1f cm away, target %.0f cm.\n",match_goal_range(c),MATCH_GOAL_STANDOFF_CM);
   }
  }
+ double run_y=0.;
+ const int open_run=visible && !c->match_clearance && match_open_goal_run(c,&run_y);
  const double range=match_goal_range(c);
  /* Inside the usual shooting distance, continue a visible, aligned ball
   * on short leases. The score detector owns the goal hold. */
- if(range<=MATCH_GOAL_STANDOFF_CM && visible){
+ if(range<=MATCH_GOAL_STANDOFF_CM && visible && !open_run){
   const double dx=c->bx-c->rx,dy=c->by-c->ry;
   if(dx*c->hx+dy*c->hy<=0. || fabs(dx*c->hy-dy*c->hx)>MATCH_FORK_HALF_WINDOW_CM)
    return 1;
@@ -2621,7 +2684,7 @@ static int match_strike(struct RoboAI *ai)
   * command immediately with equal full duty; trim only on a later frame. */
  const double bx=c->bx-c->rx,by=c->by-c->ry;
  const double fore=c->hx*bx+c->hy*by,side=c->hx*by-c->hy*bx;
- const double goal_y=c->match_line_by+c->match_outlet_distance*c->kick_y;
+ const double goal_y=open_run?run_y:c->match_line_by+c->match_outlet_distance*c->kick_y;
  const double goal_dx=(c->goal_dir>0?FIELD_LENGTH_CM:0.)-c->bx;
  const double depth=c->goal_dir*goal_dx;
  const int finishing=visible && !c->match_clearance && depth>0. &&
@@ -2630,7 +2693,7 @@ static int match_strike(struct RoboAI *ai)
                      fabs(fore-c->marker_to_bar-BALL_RADIUS_CM)<=8.;
  const int straight=visible && fore>0. && fabs(side)<=MATCH_FORK_HALF_WINDOW_CM &&
                     fabs(c->heading_step)<=3. && match_goal_ray(c,c->hx,c->hy,goal_y);
- if(!first && !straight && fabs(error)>1.6 && (fabs(yaw)>2. || fabs(lateral)>1.)){
+ if(!first && !open_run && !straight && fabs(error)>1.6 && (fabs(yaw)>2. || fabs(lateral)>1.)){
   const double command=(c->match_contact?1.65:1.2)*error-.8*penalty_clip(c->heading_step,-6.,6.);
   /* Leave small trims on the normal eight-point budget. When the axle
    * is departing the line, allow enough wheel difference to recover. */
@@ -2639,7 +2702,7 @@ static int match_strike(struct RoboAI *ai)
  }
  /* While the ball is still at the bar, correct its projected crossing
   * directly. An offset ball and an on-line axle can need different trims. */
- if(!first && finishing){
+ if(!first && !open_run && finishing){
   const double miss=c->by+goal_dx*c->hy/c->hx-goal_y;
   if(fabs(miss)>MATCH_FINISH_BAND_CM){
    const double aim=chase_angle(c->hx,c->hy,goal_dx,goal_y-c->by);
@@ -2653,28 +2716,34 @@ static int match_strike(struct RoboAI *ai)
  /* A passed defender inside the conservative center-distance margin can
   * reject every straight lease even when this command opens clearance.
   * Test the actual short arc, including an additional stopping margin. */
- if(!ms && match_defender_trailing(c) && visible && fore>0. &&
-    fabs(side)<=MATCH_FORK_HALF_WINDOW_CM && match_goal_ray(c,c->hx,c->hy,goal_y)){
+ if(!ms && (open_run || (match_defender_trailing(c) && visible && fore>0. &&
+    fabs(side)<=MATCH_FORK_HALF_WINDOW_CM && match_goal_ray(c,c->hx,c->hy,goal_y)))){
   const int pulse=95;
   const int margin=(int)ceil(1000.*CHASE_STOP_MARGIN_CM/(.01*fmin(left,right)*CHASE_MAX_SPEED_CM_S));
   if(match_dribble_arc(ai,left,right,pulse+margin))ms=pulse;
  }
  if(!ms)return chase_stroke_end(c,"strike lane blocked");
+ if(open_run){
+  while(ms>0 && !match_dribble_arc(ai,left,right,ms))ms-=25;
+  if(ms<=0)return chase_stroke_end(c,"no forward clearance at goal");
+ }
  if(c->opponent && (match_carry_screened(c,goal_y,0.) || !match_dribble_arc(ai,left,right,ms))){
   fprintf(stderr,"Match 6: defender within pass clearance; holding shot.\n");
   ai->st.state=215;c->kick_started=c->match_contact=0;c->entered=c->now;
   match_brake(ai);
   return ai->st.state==290?-1:0;
  }
- if(first){
-  fprintf(stderr,"Match 6: wheel strike B=%+d C=%+d, bar gap %.1f cm; carry to %.0f cm from goal mouth.\n",
-          robot_wheel_power(left),robot_wheel_power(right),contact_gap,MATCH_GOAL_STANDOFF_CM);
-  c->kick_started=1;
- }
  const int result=chase_pulse(ai,left,right,ms);
- if(result==0 && left!=right && c->last_speed_report==c->now)
-  fprintf(stderr,"Match 6 line: axle offset %+.1f cm, heading error %+.1f deg, B=%+d C=%+d.\n",
-          lateral,yaw,robot_wheel_power(left),robot_wheel_power(right));
+ if(result==0 && (first || (left!=right && c->last_speed_report==c->now))){
+  const int b=robot_wheel_power((int)lround(c->match_drive_mean+.5*c->match_drive_diff));
+  const int motor_c=robot_wheel_power((int)lround(c->match_drive_mean-.5*c->match_drive_diff));
+  if(first){
+   fprintf(stderr,"Match 6: wheel strike B=%+d C=%+d, bar gap %.1f cm; carry to %.0f cm from goal mouth.\n",
+           b,motor_c,contact_gap,MATCH_GOAL_STANDOFF_CM);
+   c->kick_started=1;
+  }else fprintf(stderr,"Match 6 line: axle offset %+.1f cm, heading error %+.1f deg, B=%+d C=%+d.\n",
+                lateral,yaw,b,motor_c);
+ }
  if(result==0 && first)chase_record_shot(c);
  return result;
 }
@@ -2763,6 +2832,40 @@ static int match_collect_detour(struct RoboAI *ai,double ux,double uy,double con
 
 static int match_forward_arc(struct RoboAI *ai,double yaw,double power);
 
+/* Limit forward pickup duty using the measured marker-to-ball range.
+ * Start easing off before the fork's 5 cm handoff. A receding ball
+ * gets a small catch-up allowance without restoring sprint power. */
+static double match_pickup_limit(const struct ChaseData *c,double range)
+{
+ const double dx=c->bx-c->rx,dy=c->by-c->ry;
+ const double fore=c->hx*dx+c->hy*dy,side=c->hx*dy-c->hy*dx;
+ /* Within the fork's width, the bar can touch an off-center ball just
+  * as early as a centered one. Use the normal distance to the bar. */
+ const double approach=(fore>0. && fabs(side)<=MATCH_FORK_HALF_WINDOW_CM)?fore:range;
+ const double gap=approach-c->marker_to_bar-BALL_RADIUS_CM;
+ const double away=((c->bx-c->rx)*c->ball_vx+(c->by-c->ry)*c->ball_vy)/fmax(1.,range);
+ const double duty=18.+2.85*fmax(0.,gap-6.)+penalty_clip(.5*away,0.,5.);
+ return fmin(100.,1.80*duty);
+}
+
+/* Reduce hunting during fast pursuit. Taper the correction as the camera
+ * sees the nose closing on the ball bearing; don't countersteer on yaw alone. */
+static double match_ball_trim(const struct ChaseData *c,double bearing)
+{
+ const double error=fabs(bearing);
+ if(error<=3.)return 0.;
+ const double closing=fmax(0.,copysign(1.,bearing)*c->heading_step);
+ const double desired=copysign(penalty_clip(1.35*(error-3.)-.60*closing,0.,44.),bearing);
+ const double dt=c->now-c->match_drive_at;
+ if(!c->pulse_active || c->brake_confirmed || dt<=0. || dt>.25 || c->match_drive_mean<60.)
+  return desired;
+ if(desired*c->match_drive_diff<0. && error<=12.)return 0.;
+ const double step=100.*dt;
+ /* Drop obsolete steering immediately, then build the new bend smoothly. */
+ const double prior=desired*c->match_drive_diff>0.?fabs(c->match_drive_diff):0.;
+ return copysign(fmin(fabs(desired),prior+step),desired);
+}
+
 /* A visible ball reaches the front bar before any goal-based aiming begins.
  * Measure its surface gap along the signed nose and its position across the bar. */
 static int match_collect_ball(struct RoboAI *ai)
@@ -2780,7 +2883,7 @@ static int match_collect_ball(struct RoboAI *ai)
  const double across=.5*(CHASE_CROSSBAR_WIDTH_CM+
        (CHASE_TIP_SPAN_CM-CHASE_CROSSBAR_WIDTH_CM)*penalty_clip(gap/fork_gap,0.,1.));
  if(fore>0. && gap>=-2.*BALL_RADIUS_CM && gap<=fork_gap &&
-    fabs(side)<=across-.5*BALL_RADIUS_CM){
+    (fabs(side)<=across-.5*BALL_RADIUS_CM || match_open_goal_run(c))){
   c->force_rear=c->match_acquiring=c->match_pivoting=c->route_count=0;
   fprintf(stderr,"Match 14: ball within fork; turning now, bar gap %+.1f cm, lateral %+.1f cm.\n",gap,side);
   return 1;
@@ -2826,12 +2929,14 @@ static int match_collect_ball(struct RoboAI *ai)
  const double distance=c->route_count?hypot(ax,ay):gap;
  /* Brake while there is still room to collect the ball at low speed. */
  const double catchup=c->route_count?0.:penalty_clip(2.*(c->ball_vx*c->hx+c->ball_vy*c->hy),0.,20.);
- const double base=penalty_clip(24.+catchup+4.8*fmax(0.,distance-.5),24.,100.);
+ const double base=fmin(match_pickup_limit(c,range),
+                        penalty_clip(24.+catchup+4.8*fmax(0.,distance-.5),24.,100.));
  const double limit=(approach_arc?.58:.42)*base;
- const double steer=penalty_clip(2.5*command,-limit,limit);
+ const double steer=approach_arc && base>=70.?match_ball_trim(c,bearing):
+                    penalty_clip(2.5*command,-limit,limit);
  const int ms=chase_lease(ai,CHASE_ROUTE_LEASE_MS,c->route_count!=0);
  if(!ms)return match_forward_arc(ai,command,62.);
- return chase_pulse(ai,base+fmin(0.,steer),base-fmax(0.,steer),ms);
+ return chase_pulse_command(ai,base+fmin(0.,steer),base-fmax(0.,steer),ms,approach_arc && base>=70.);
 }
 
 /* Evaluate targets only after the ball is at the front bar. Minimize the
@@ -2948,9 +3053,11 @@ static double match_axle_offset(const struct ChaseData *c)
                    .75*fmax(0.,c->marker_to_bar-PENALTY_BAR_REACH_CM);
 }
 
-static int match_dribble_arc(struct RoboAI *ai,double left,double right,int ms)
+static int match_dribble_arc(struct RoboAI *ai,double left,double right,int ms,MatchArcMode mode)
 {
  const struct ChaseData *c=&ai->st.chase;
+ const double scale=match_intake_scale(ai,left,right);
+ left*=scale;right*=scale;
  const double axle=match_axle_offset(c);
  const double px=c->rx+axle*c->hx,py=c->ry+axle*c->hy;
  const double turn=(left-right)*(.01*CHASE_MAX_SPEED_CM_S/18.);
@@ -2959,7 +3066,12 @@ static int match_dribble_arc(struct RoboAI *ai,double left,double right,int ms)
  const double reach=fmax(c->marker_to_bar-axle,CHASE_WALL_TIP_CM);
  const int passing=ai->st.state==206 || ai->st.state==MATCH_DRIBBLE_CW || ai->st.state==MATCH_DRIBBLE_CCW ||
                    (ai->st.state==MATCH_AIM_AFTER_PASS || ai->st.state==MATCH_CARRY_IN);
- const double clearance=CHASE_CLEARANCE_CM+1.+(passing?MATCH_PASS_EXTRA_CM:0.);
+ const int avoid_opponent=c->opponent && mode!=MATCH_CONTACT_ARC;
+ const double clearance=mode==MATCH_TIGHT_PASS?1.:CHASE_CLEARANCE_CM+1.+(passing?MATCH_PASS_EXTRA_CM:0.);
+ const double board_room=CHASE_WALL_WOOD_GAP_CM+CHASE_WALL_ROD_RADIUS_CM+
+                         (ai->st.state==MATCH_EDGE_SWEEP?0.:1.);
+ const int enter_mouth=ai->st.state==MATCH_CARRY_IN ||
+       (ai->st.state==206 && !c->match_clearance && match_open_goal_run(c));
  const double duration=ms*.001,runout=.08;
  double previous_edge=0.,previous_gap=0.;
  for(int k=0;k<=4;k++){
@@ -2971,7 +3083,7 @@ static int match_dribble_arc(struct RoboAI *ai,double left,double right,int ms)
   const double ox=c->ox+t*c->match_opp_vx,oy=c->oy+t*c->match_opp_vy;
   /* Distance from the opposing center to an oriented enclosing rectangle. */
   const double gap=match_opponent_gap(c,x,y,hx,hy,ox,oy,reach,half);
-  const int finishing=ai->st.state==MATCH_CARRY_IN && hx*c->goal_dir>0.;
+  const int finishing=enter_mouth && hx*c->goal_dir>0.;
   double edge=finishing?match_post_clearance(c->goal_dir,x,y,hx,hy,reach,half):INFINITY;
   for(int end=0;end<2;end++)for(int sign=-1;sign<=1;sign+=2){
    const double along=end?reach:-CHASE_WALL_BODY_REAR_CM;
@@ -2986,12 +3098,31 @@ static int match_dribble_arc(struct RoboAI *ai,double left,double right,int ms)
   /* A conservative box may already overlap a board or the modeled
    * defender. Only accept motion that strictly improves that clearance
    * at each sample until the whole footprint has cleared it. */
-  if(k && ((edge<CHASE_WALL_WOOD_GAP_CM+CHASE_WALL_ROD_RADIUS_CM+1. && edge<previous_edge-1e-6) ||
-     (c->opponent && gap<clearance && gap<previous_gap-1e-6) ||
-     (edge<0. && edge<=previous_edge) || (c->opponent && gap<0. && gap<=previous_gap)))return 0;
+  if(k && ((edge<board_room && edge<previous_edge-1e-6) ||
+     (avoid_opponent && gap<clearance && gap<previous_gap-1e-6) ||
+     (edge<0. && edge<=previous_edge) || (avoid_opponent && gap<0. && gap<=previous_gap)))return 0;
   previous_edge=edge;previous_gap=gap;
  }
  return ms;
+}
+
+/* Renew a forward arc before the last command expires. Try gentler and
+ * tighter arcs of the same sign before allowing the route planner to switch
+ * sides. A close pass uses hull clearance over the complete timed command. */
+static int match_forward_carry(struct RoboAI *ai,double outer,double diff,int *result)
+{
+ const double magnitude=fabs(diff),sign=copysign(1.,diff);
+ const double turns[]={magnitude,.6*magnitude,fmin(outer-10.,magnitude+12.)};
+ const int leases[]={250,210};
+ const double paces[]={1.,.78};
+ for(int ms:leases)for(double pace:paces)for(double turn:turns){
+  const double fast=pace*outer,slow=pace*fmax(10.,outer-turn);
+  const double l=sign>0.?fast:slow,r=sign>0.?slow:fast;
+  if(!match_dribble_arc(ai,l,r,ms,MATCH_TIGHT_PASS))continue;
+  *result=chase_pulse_command(ai,l,r,ms,1);
+  return 1;
+ }
+ return 0;
 }
 
 /* Keep both wheels rolling. Try the desired curvature first, then a tighter
@@ -2999,6 +3130,15 @@ static int match_dribble_arc(struct RoboAI *ai,double left,double right,int ms)
 static int match_escape_turn(struct RoboAI *ai,double preferred)
 {
  struct ChaseData *c=&ai->st.chase;
+ const double dx=c->bx-c->rx,dy=c->by-c->ry;
+ const double gap=dx*c->hx+dy*c->hy-c->marker_to_bar-BALL_RADIUS_CM;
+ const int held=c->match_mode && c->match_ball_seen_at==c->now &&
+      gap>=-8. && gap<=12. && fabs(c->hx*dy-c->hy*dx)<=MATCH_FORK_HALF_WINDOW_CM+2.;
+ if(held){
+  int result;
+  if(match_forward_carry(ai,64.,preferred*40.,&result) ||
+     match_forward_carry(ai,52.,-preferred*32.,&result))return result;
+ }
  for(int k=0;k<2;k++){
   const double sign=k?-preferred:preferred;
   if(match_dribble_arc(ai,sign*45.,-sign*45.,125) &&
@@ -3023,7 +3163,7 @@ static int match_escape_turn(struct RoboAI *ai,double preferred)
  * forward drive widens the arc. If it cannot fit, the caller tries its normal
  * slower alternatives. Never resume an expired or interrupted forward drive. */
 static int match_turn_entry(struct RoboAI *ai,double left,double right,int ms,
-                            double min_diff,double max_diff,int *result)
+                            double min_diff,double max_diff,int *result,double turn_rate_scale=1.)
 {
  const struct ChaseData *c=&ai->st.chase;
  const double elapsed=c->now-c->match_drive_at;
@@ -3036,7 +3176,7 @@ static int match_turn_entry(struct RoboAI *ai,double left,double right,int ms,
   * build differential. A wing already slipping out takes priority. */
  const double prior=desired*c->match_drive_diff>0.?c->match_drive_diff:0.;
  const int finishing=ai->st.state==MATCH_CARRY_IN || ai->st.state==MATCH_AIM_AFTER_PASS;
- const double step=fmax(8.,(finishing?255.:200.)*elapsed);
+ const double step=fmax(8.,(finishing?255.:200.)*turn_rate_scale*elapsed);
  const double target_mean=fmax(.5*(left+right),c->match_drive_mean-45.*elapsed);
  const double headroom=fmax(2.,2.*(100.-target_mean));
  const double turn=fmin(fabs(desired),fmin(fabs(prior)+step,headroom));
@@ -3046,7 +3186,7 @@ static int match_turn_entry(struct RoboAI *ai,double left,double right,int ms,
  if(l<=0. || r<=0. || !match_dribble_arc(ai,l,r,ms))return 0;
  *result=chase_pulse_command(ai,l,r,ms,1);
  if(*result==0 && c->last_speed_report==c->now)
-  fprintf(stderr,"Match: rolling turn, mean %.1f, wheel difference %+.1f, %d ms.\n",mean,diff,ms);
+  fprintf(stderr,"Match: rolling turn, mean %.1f, wheel difference %+.1f, %d ms.\n",c->match_drive_mean,c->match_drive_diff,ms);
  return 1;
 }
 
@@ -3055,11 +3195,12 @@ static int match_forward_arc(struct RoboAI *ai,double yaw,double power)
  struct ChaseData *c=&ai->st.chase;
  /* If one brief retreat was required to free the fork, finish opening
   * turning space before issuing another forward command into the board. */
- if(c->match_recollecting && c->now<c->match_hold_since &&
+ if(ai->st.state==214 && c->match_recollecting && c->now<c->match_hold_since &&
     match_dribble_arc(ai,-43.,-43.,110))return chase_pulse_command(ai,-43.,-43.,110,1);
  const int freed=c->match_recollecting;
  c->match_recollecting=0;
  const double range=hypot(c->bx-c->rx,c->by-c->ry);
+ if(ai->st.state==214)power=fmin(power,match_pickup_limit(c,range));
  if((ai->st.state==214 || freed) && (fabs(yaw)>40. || (freed && fabs(yaw)>15.)) &&
     range>CHASE_BODY_RADIUS_CM+BALL_RADIUS_CM+CHASE_CLEARANCE_CM){
   const double swing=copysign(48.,yaw);
@@ -3082,7 +3223,8 @@ static int match_forward_arc(struct RoboAI *ai,double yaw,double power)
  /* A short, tight bend can still fit where the faster curves do not. */
  for(int k=0;k<2;k++){
   const double sign=k?-preferred:preferred;
-  const double left=sign>0.?42.:6.,right=sign>0.?6.:42.;
+  const double outer=ai->st.state==214?fmin(power,42.):42.;
+  const double left=sign>0.?outer:6.,right=sign>0.?6.:outer;
   if(match_dribble_arc(ai,left,right,100))return chase_pulse_command(ai,left,right,100,1);
  }
  return match_escape_turn(ai,preferred);
@@ -3164,7 +3306,7 @@ static int match_closing_on_fork(const struct ChaseData *c)
 /* Replace the timed drive on each image. Choose a wheel differential that
  * limits the predicted sideways sweep over the command, even if the next image
  * arrives late. Positive differential rotates the fork toward its left. */
-static int match_rolling_pass(struct RoboAI *ai,double yaw,int allow_escape=1)
+static int match_rolling_pass(struct RoboAI *ai,double yaw,int allow_escape=1,double turn_gain=1.)
 {
  struct ChaseData *c=&ai->st.chase;
  const double dx=c->bx-c->rx,dy=c->by-c->ry;
@@ -3172,6 +3314,7 @@ static int match_rolling_pass(struct RoboAI *ai,double yaw,int allow_escape=1)
  const double lateral_velocity=c->hx*c->ball_vy-c->hy*c->ball_vx;
  const int durations[]={230,165,110};
  const double half=.88*MATCH_FORK_HALF_WINDOW_CM;
+ const double max_diff=42.*turn_gain;
  const double axle=match_axle_offset(c);
  const double lever=fmax(8.,fore-axle);
  for(unsigned int i=0;i<sizeof(durations)/sizeof(durations[0]);i++){
@@ -3182,31 +3325,89 @@ static int match_rolling_pass(struct RoboAI *ai,double yaw,int allow_escape=1)
   const double scale=18./(.01*CHASE_MAX_SPEED_CM_S*dt);
   /* If the ball is at a wing, even the straightest admissible candidate
    * should swing toward it. Centered balls leave room for the path turn. */
-  const double lo=penalty_clip(scale*atan2(predicted-half,lever),-42.,42.);
-  const double hi=penalty_clip(scale*atan2(predicted+half,lever),-42.,42.);
-  const double preferred=penalty_clip(1.35*yaw+.9*predicted-.7*c->heading_step,lo,hi);
+  const double lo=penalty_clip(scale*atan2(predicted-half,lever),-max_diff,max_diff);
+  const double hi=penalty_clip(scale*atan2(predicted+half,lever),-max_diff,max_diff);
+  const double request=penalty_clip(turn_gain*(1.35*yaw+.9*predicted-.7*c->heading_step),-max_diff,max_diff);
+  const double preferred=penalty_clip(request,lo,hi);
+  /* A shorter pulse allows more curvature inside the same fork window. */
+  if(turn_gain>1. && i+1<sizeof(durations)/sizeof(durations[0]) &&
+     fabs(preferred-request)>1.)continue;
   const double turns[]={preferred,penalty_clip(scale*atan2(predicted,lever),lo,hi),lo,hi};
   for(int pace=0;pace<2;pace++){
-   const double outer=pace?63.:88.;
+   double cruise=allow_escape?(pace?50.:65.):(pace?63.:88.);
+   /* Ease into the bypass even if the last pickup pulse expired between
+    * observations. entered is the time the fork first acquired this ball. */
+   if(allow_escape && c->entered>0.)
+    cruise=fmin(cruise,48.+18.*fmax(0.,c->now-c->entered));
    for(unsigned int j=0;j<sizeof(turns)/sizeof(turns[0]);j++){
     const double diff=turns[j];
     /* At contact, check shorter peeling arcs before accepting straight
      * travel. A ball on the outer wing still takes priority. */
     if(!allow_escape && fabs(yaw)>15. && fabs(predicted)<half && diff*yaw<4.*fabs(yaw))continue;
+    /* During an inward bend try shorter inward arcs before accepting a
+     * nearly straight or outward fallback for a centered ball. */
+    if(turn_gain>1. && diff*copysign(1.,yaw)<fmin(.5*fabs(yaw),.5*max_diff))continue;
+    double outer=cruise;
+    /* Carry over the last pickup duty on a quick handoff. Limit the
+     * increase in mean drive, leaving enough differential for the turn.
+     * Apply this to straight passes too, before testing the swept arc. */
+    const double elapsed=c->now-c->match_drive_at;
+    if(allow_escape && c->pulse_active && !c->brake_confirmed &&
+       elapsed>=0. && elapsed<=.30 && c->match_drive_at>0.){
+     const double mean=fmax(0.,c->match_drive_mean)+44.*elapsed;
+     outer=fmin(cruise,fmax(12.+fabs(diff),mean+.5*fabs(diff)));
+    }
+    if(turn_gain>1. && outer-fabs(diff)<5.)continue;
     const double left=outer+fmin(0.,diff),right=outer-fmax(0.,diff);
     int entry_result;
-    if(match_turn_entry(ai,left,right,ms,lo,hi,&entry_result))return entry_result;
+    if(match_turn_entry(ai,left,right,ms,lo,hi,&entry_result,turn_gain))return entry_result;
     if(!match_dribble_arc(ai,left,right,ms))continue;
     const int result=chase_pulse_command(ai,left,right,ms,1);
     if(c->last_speed_report==c->now)
-     fprintf(stderr,"Match: rolling pass, fork offset %+.1f cm, turn %+.1f, %d ms.\n",side,diff,ms);
+     fprintf(stderr,"Match: rolling pass, fork offset %+.1f cm, turn %+.1f, %d ms.\n",side,c->match_drive_diff,ms);
     return result;
    }
   }
  }
  /* No forward carry fits the swept footprint. Use the existing escape. */
- if(!allow_escape)return -2;
+ if(!allow_escape || turn_gain>1.)return -2;
  return match_escape_turn(ai,fabs(side)>half?copysign(1.,side):copysign(1.,yaw));
+}
+
+/* Commit to the goal while the ball is carried. A fresh observation can
+ * change the radius without first reverting to the defender's shoulder. */
+static int match_continue_to_goal(struct RoboAI *ai,double goal_y,int *result)
+{
+ struct ChaseData *c=&ai->st.chase;
+ const double gx=c->goal_dir>0?FIELD_LENGTH_CM:0.;
+ const double dx=c->bx-c->rx,dy=c->by-c->ry;
+ const double fore=c->hx*dx+c->hy*dy,side=c->hx*dy-c->hy*dx;
+ const double gap=fore-c->marker_to_bar-BALL_RADIUS_CM;
+ if(c->match_ball_seen_at!=c->now || !c->goal_dir || c->goal_dir*(gx-c->bx)<=0. ||
+    fore<=0. || gap< -8. || gap>12. || fabs(side)>MATCH_FORK_HALF_WINDOW_CM)return 0;
+ const double yaw=chase_angle(c->hx,c->hy,gx-c->bx,goal_y-c->by);
+ const double bearing=atan2(side,fore)/WHEEL_RAD;
+ const double depth=c->goal_dir*(gx-c->bx);
+ const double urgency=match_defender_trailing(c)?1.:penalty_clip((40.-depth)/25.,0.,1.);
+ const double outer=69.+13.*urgency;
+ /* If the bend would sweep away from a ball on the outer wing, open
+  * the radius progressively while continuing in the goalward direction. */
+ const double wing=yaw*side<0.?penalty_clip((fabs(side)-3.)/(MATCH_FORK_HALF_WINDOW_CM-3.),0.,1.):0.;
+ const double limit=(outer-10.)*(1.-.65*wing);
+ const double diff=penalty_clip((1.35+1.0*urgency)*yaw+.55*bearing,-limit,limit);
+ const int open=fabs(yaw)<12. && gap<=7. && fabs(side)<.8*MATCH_FORK_HALF_WINDOW_CM &&
+     match_goal_ray(c,c->hx,c->hy,goal_y) && !match_carry_screened(c,goal_y,0.);
+ const int previous=ai->st.state;
+ ai->st.state=MATCH_CARRY_IN;
+ if(match_forward_carry(ai,open?86.:outer,diff,result)){
+  if(previous!=MATCH_CARRY_IN || c->last_speed_report==c->now)
+   fprintf(stderr,"Match 20: continuous %s, yaw %+.1f deg, fork offset %+.1f cm.\n",
+           open?"goal run":"goal turn",yaw,side);
+  c->match_recollecting=0;
+  return 1;
+ }
+ ai->st.state=previous;
+ return 0;
 }
 
 /* Start the inward bend while there is still room for the fork to sweep.
@@ -3224,19 +3425,26 @@ static int match_inward_carry(struct RoboAI *ai,double goal_y,int *result)
  const double side_room=fmin(fmin(y1,y2),FIELD_WIDTH_CM-fmax(y1,y2))-CHASE_WALL_TIP_HALF_CM;
  const double end_room=fmin(c->goal_dir*(gx-tip_x),c->goal_dir*(gx-c->bx))-look*c->goal_dir*c->hx;
  const double mouth=.5*CHASE_GOAL_WIDTH_CM-BALL_RADIUS_CM-2.;
- const int near_side=side_room<15. && (tip_y-.5*FIELD_WIDTH_CM)*c->hy>0.;
- const int near_end=end_room<17. && c->goal_dir*c->hx>0. &&
+ const int near_side=side_room<21. && (tip_y-.5*FIELD_WIDTH_CM)*c->hy>0.;
+ const int near_end=end_room<23. && c->goal_dir*c->hx>0. &&
                     fabs(y2-.5*FIELD_WIDTH_CM)>mouth;
  if(!near_side && !near_end)return 0;
  const double yaw=chase_angle(c->hx,c->hy,gx-c->bx,goal_y-c->by);
  if(fabs(yaw)<12.)return 0;
  /* Keep the outside wheel driving and shorten the forward displacement.
   * Check the swept footprint before overriding the ordinary bypass. */
- const double outer=69.,inner=penalty_clip(37.-.45*fabs(yaw),9.,31.);
+ const double old_inner=penalty_clip(37.-.45*fabs(yaw),9.,31.);
+ const double extra=(MATCH_INWARD_TURN_GAIN-1.)*(69.-old_inner);
+ const double inner=fmax(5.,old_inner-.5*extra);
+ const double outer=69.+extra-(old_inner-inner);
  const double left=yaw>0.?outer:inner,right=yaw>0.?inner:outer;
- if(ai->st.state==MATCH_DRIBBLE_CW || ai->st.state==MATCH_DRIBBLE_CCW)
-  *result=match_rolling_pass(ai,yaw);
- else{
+ if(ai->st.state==MATCH_DRIBBLE_CW || ai->st.state==MATCH_DRIBBLE_CCW){
+  if(match_continue_to_goal(ai,goal_y,result))return 1;
+  *result=-2;
+  if(fabs(side)<.88*MATCH_FORK_HALF_WINDOW_CM)
+   *result=match_rolling_pass(ai,yaw,1,MATCH_INWARD_TURN_GAIN);
+  if(*result==-2)*result=match_rolling_pass(ai,yaw);
+ }else{
   if(!match_dribble_arc(ai,left,right,150))return 0;
   *result=chase_pulse_command(ai,left,right,150,1);
  }
@@ -3332,7 +3540,7 @@ static int match_dribble(struct RoboAI *ai,int closing)
  /* Round the shoulder before the whole shooting lane opens. A short
   * clear segment is enough to start bending; shooting still requires the
   * full lane. Check the defender at both ends of the prediction window. */
- if(active){
+ {
   const double goal_heading=atan2(gy-c->by,gx-c->bx);
   const double bend=penalty_clip(remainder(goal_heading-heading,2.*acos(-1.)),
                                  -24.*WHEEL_RAD,24.*WHEEL_RAD);
@@ -3368,21 +3576,35 @@ static int match_end_bend(struct RoboAI *ai,double yaw,double end_room,int *resu
 {
  const struct ChaseData *c=&ai->st.chase;
  const double urgency=penalty_clip((40.-end_room)/30.,0.,1.);
- const double outer=(73.+10.*urgency)*penalty_clip(fabs(yaw)/14.,.55,1.);
- const double inner=penalty_clip(39.-.78*fabs(yaw)-32.*urgency,0.,32.);
+ const double base_outer=(73.+10.*urgency)*penalty_clip(fabs(yaw)/14.,.55,1.);
+ /* The trailing-defender branch can request a tight bend at midfield too.
+  * Scale the extra curvature by the ball's actual distance to the end line. */
+ const double depth=c->goal_dir>0?FIELD_LENGTH_CM-c->bx:c->bx;
+ const double bend=penalty_clip((48.-depth)/28.,0.,1.)*
+                   penalty_clip((fabs(yaw)-6.)/14.,0.,1.);
+ const double base_inner=penalty_clip(39.-.78*fabs(yaw)-32.*urgency-7.*bend,0.,32.);
+ const double gain=1.+(MATCH_INWARD_TURN_GAIN-1.)*penalty_clip((fabs(yaw)-6.)/8.,0.,1.);
+ const double extra=(gain-1.)*(base_outer-base_inner);
+ const double inner=fmax(0.,base_inner-.5*extra);
+ const double outer=fmin(100.,base_outer+extra-(base_inner-inner));
+ const double rate=(1.+.24*bend)*gain;
  const int ms=fabs(yaw)<14.?85:(fabs(yaw)<24.?110:145);
- for(int k=0;k<3;k++){
-  if(k==1 && inner==0.)continue;
-  const double in=k==0?inner:(k==1?0.:-18.);
+ /* Near a post the faster fork sweep can be blocked. Try the original
+  * forward bend before the short pivot alternatives. */
+ const double outside[]={outer,base_outer,.6*base_outer,base_outer,base_outer};
+ const double inside[]={inner,base_inner,.6*base_inner,0.,-18.};
+ for(int k=0;k<5;k++){
+  if((k==1 && extra==0.) || (k==3 && base_inner==0.))continue;
+  const double in=inside[k],out=outside[k];
   if(in<0. && hypot(c->bx-c->rx,c->by-c->ry)<
        CHASE_BODY_RADIUS_CM+BALL_RADIUS_CM+CHASE_CLEARANCE_CM)continue;
-  const double left=yaw>0.?outer:in,right=yaw>0.?in:outer;
-  const int duration=k==0?ms:95;
-  if(k==0){
+  const double left=yaw>0.?out:in,right=yaw>0.?in:out;
+  const int duration=k<2?ms:95;
+  if(k<2){
    /* A large remaining turn can span a delayed image. Short corrections
     * keep their shorter timer so the fork cannot swing past a near post. */
-   if(fabs(yaw)>30. && match_turn_entry(ai,left,right,210,-100.,100.,result))return 1;
-   if(match_turn_entry(ai,left,right,duration,-100.,100.,result))return 1;
+   if(fabs(yaw)>30. && match_turn_entry(ai,left,right,210,-100.,100.,result,rate))return 1;
+   if(match_turn_entry(ai,left,right,duration,-100.,100.,result,rate))return 1;
   }
   if(match_dribble_arc(ai,left,right,duration)){
    *result=chase_pulse_command(ai,left,right,duration,1);
@@ -3392,11 +3614,59 @@ static int match_end_bend(struct RoboAI *ai,double yaw,double end_room,int *resu
  return 0;
 }
 
+/* Check the next turn before picking a straight catch or a new bypass.
+ * A short roll can still be gathered during the bend. Limit this first
+ * steering target to directions that keep a detached ball within fork reach. */
+static int match_turn_before_catch(struct RoboAI *ai,double fore,double side,int *result)
+{
+ const struct ChaseData *c=&ai->st.chase;
+ const double gx=c->goal_dir>0?FIELD_LENGTH_CM:0.,mid=.5*FIELD_WIDTH_CM;
+ const double depth=c->goal_dir*(gx-c->bx),gap=fore-c->marker_to_bar-BALL_RADIUS_CM;
+ if(c->match_ball_seen_at!=c->now || depth<0. || fore<=0. || gap< -8. || gap>24. ||
+    fabs(side)>MATCH_FORK_HALF_WINDOW_CM+6.)return 0;
+ const double roll=penalty_clip(.4*c->goal_dir*c->ball_vx,0.,10.);
+ const double tip_depth=c->goal_dir*(gx-c->rx-c->marker_to_bar*c->hx);
+ const double room=fmin(depth-roll,tip_depth);
+ if(room>=70.)return 0;
+ const double goalward=c->goal_dir*c->hx;
+ const double crossing=goalward>.1?c->by+depth*c->hy/goalward:INFINITY;
+ const double mouth=.5*CHASE_GOAL_WIDTH_CM-BALL_RADIUS_CM-2.;
+ if(fabs(crossing-mid)<=(room<30.?.75:.90)*mouth)return 0;
+ const double band=mouth*(.45-.13*penalty_clip((48.-depth)/28.,0.,1.));
+ const double target=match_carry_screened(c,mid,0.)?penalty_clip(c->by,mid-band,mid+band):mid;
+ double yaw=chase_angle(c->hx,c->hy,gx-c->bx,target-c->by);
+ if(gap>16.){
+  const double bearing=atan2(side,fore)/WHEEL_RAD;
+  const double cone=atan2(MATCH_FORK_HALF_WINDOW_CM,fore)/WHEEL_RAD;
+  const double gather=penalty_clip(yaw,bearing-cone,bearing+cone);
+  if(gather*yaw<=0.)return 0;
+  yaw=gather;
+ }
+ if(fabs(yaw)<=6.)return 0;
+ const int previous=ai->st.state;
+ if(previous==214 || previous==215)ai->st.state=MATCH_AIM_AFTER_PASS;
+ const int accepted=match_end_bend(ai,yaw,room,result);
+ ai->st.state=previous;
+ if(!accepted)return 0;
+ if(c->last_speed_report==c->now)
+  fprintf(stderr,"Match: turn before catch, ball %.1f cm from line, bar gap %+.1f cm, yaw %+.1f deg.\n",depth,gap,yaw);
+ return 1;
+}
+
 static int match_face_release(struct RoboAI *ai)
 {
  struct ChaseData *c=&ai->st.chase;
  if(c->match_ball_seen_at!=c->now){
   match_brake(ai);return ai->st.state==290?-1:0;
+ }
+ double run_y;
+ if(match_open_goal_run(c,&run_y)){
+  const double gx=c->goal_dir>0?FIELD_LENGTH_CM:0.;
+  c->planned_bx=c->bx;c->planned_by=c->by;c->kick_x=c->hx;c->kick_y=c->hy;
+  c->match_outlet_distance=(gx-c->bx)/c->hx;c->match_clearance=0;
+  fprintf(stderr,"Match: open goal run, fork offset %+.1f cm, crossing %.1f cm.\n",
+          c->hx*(c->by-c->ry)-c->hy*(c->bx-c->rx),run_y);
+  return 1;
  }
  const int loose=match_needs_catch(c);
  const double dx=c->bx-c->rx,dy=c->by-c->ry;
@@ -3409,7 +3679,7 @@ static int match_face_release(struct RoboAI *ai)
  const double mid=.5*FIELD_WIDTH_CM;
  const int contested_carry=fore>0. && gap>=-8. && gap<=12. &&
       fabs(side)<=MATCH_FORK_HALF_WINDOW_CM+2. && match_closing_on_fork(c);
- if(contested_carry)return match_dribble(ai,1);
+
  /* When the center lane is open, steer the ball toward the center of
   * the mouth before accepting a near-post ray. Check this before any
   * after-pass release or generic escape, including on the first take. */
@@ -3420,6 +3690,16 @@ static int match_face_release(struct RoboAI *ai)
  const double goalward_heading=c->goal_dir*c->hx;
  const double crossing_y=goalward_heading>.1?c->by+depth_left*c->hy/goalward_heading:INFINITY;
  const int center_turn=near_center_lane && fabs(crossing_y-mid)>MATCH_FINISH_BAND_CM;
+ int forward_result;
+ /* An established full-power shot remains available after beating a keeper.
+  * Otherwise keep the finishing turn alive across camera frames. */
+ const int aligned_shot=match_defender_trailing(c) && !center_turn &&
+     match_goal_ray(c,c->hx,c->hy,mid) && !match_carry_screened(c,mid,0.);
+ const int direct_finish=depth_left>0. && depth_left<=40. && !center_turn &&
+     match_goal_ray(c,c->hx,c->hy,mid) && !match_carry_screened(c,mid,0.);
+ if(!aligned_shot && (ai->st.state==MATCH_CARRY_IN || direct_finish ||
+     (bypass && depth_left<=55. && fabs(crossing_y-mid)>.5*CHASE_GOAL_WIDTH_CM)) &&
+    match_continue_to_goal(ai,mid,&forward_result))return forward_result;
  if(center_turn && fore>0. && gap>=-8. && gap<=16. &&
     fabs(side)<=MATCH_FORK_HALF_WINDOW_CM){
   const double yaw=chase_angle(c->hx,c->hy,gx_live-c->bx,mid-c->by);
@@ -3467,26 +3747,15 @@ static int match_face_release(struct RoboAI *ai)
    ai->st.state=prev;
   }
  }
- /* Give the end-line turn priority over chasing a short roll. A straight
-  * catch here can push the ball past the last usable turning point. */
- const double mouth=.5*CHASE_GOAL_WIDTH_CM-BALL_RADIUS_CM-2.;
- const double roll=penalty_clip(.4*c->goal_dir*c->ball_vx,0.,10.);
- const double tip_depth=c->goal_dir*(gx_live-c->rx)-c->marker_to_bar*c->goal_dir*c->hx;
- const double end_room=fmin(tip_depth,depth_left-roll);
- const double target_y=near_center_lane?mid:penalty_clip(c->by,mid-.45*mouth,mid+.45*mouth);
- const double end_yaw=chase_angle(c->hx,c->hy,gx_live-c->bx,target_y-c->by);
- /* At short range a ray that just grazes a post is still worth correcting. */
- const double crossing_limit=end_room<30.?.75*mouth:mouth;
- if(carrying && fore>0. && gap>=-8. && gap<=16. && depth_left>=0. &&
-    fabs(side)<=MATCH_FORK_HALF_WINDOW_CM+6. && end_room<55. &&
-    fabs(crossing_y-mid)>crossing_limit && fabs(end_yaw)>6.){
-  int result;
-  if(match_end_bend(ai,end_yaw,end_room,&result)){
-   if(c->last_speed_report==c->now)
-    fprintf(stderr,"Match: end-line turn, ball %.1f cm from line, roll lead %.1f cm, yaw %+.1f deg.\n",depth_left,roll,end_yaw);
-   return result;
+ int bend_result;
+ if(match_turn_before_catch(ai,fore,side,&bend_result)){
+  if(bypass && fabs(side)<=MATCH_FORK_HALF_WINDOW_CM && !contested_carry &&
+     !match_carry_screened(c,c->planned_by+c->match_outlet_distance*c->kick_y,2.)){
+   ai->st.state=MATCH_AIM_AFTER_PASS;c->frames=0;
   }
+  return bend_result;
  }
+ if(contested_carry)return match_dribble(ai,1);
  /* Gather a ball that rolled off one wing before turning farther away. */
  if(carrying && fore>0. && gap>=-7. && gap<=16. &&
     fabs(side)<=MATCH_FORK_HALF_WINDOW_CM+10. &&
@@ -3504,11 +3773,12 @@ static int match_face_release(struct RoboAI *ai)
                                           mid+.5*CHASE_GOAL_WIDTH_CM-BALL_RADIUS_CM-3.);
   const double aim=chase_angle(c->hx,c->hy,gx_live+c->goal_dir*(BALL_RADIUS_CM+2.)-c->bx,target_y-c->by);
   const double bearing=atan2(side,fore)/WHEEL_RAD;
-  const double steer=penalty_clip(.7*aim+.3*bearing,-26.,26.);
-  const double base=52.-penalty_clip(.24*fabs(aim),0.,16.);
+  const double base=46.-penalty_clip(.24*fabs(aim),0.,15.);
+  const double limit=fmin(26.*MATCH_INWARD_TURN_GAIN,base-1.);
+  const double steer=penalty_clip(MATCH_INWARD_TURN_GAIN*(.7*aim+.3*bearing),-limit,limit);
   const int prev=ai->st.state;ai->st.state=MATCH_CARRY_IN;
   int entry_result;
-  if(match_turn_entry(ai,base+steer,base-steer,210,-100.,100.,&entry_result)){
+  if(match_turn_entry(ai,base+steer,base-steer,210,-100.,100.,&entry_result,MATCH_INWARD_TURN_GAIN)){
    if(prev!=MATCH_CARRY_IN)fprintf(stderr,"Match 20: rolling into goal turn, %.1f cm to line.\n",depth_left);
    return entry_result;
   }
@@ -3519,8 +3789,8 @@ static int match_face_release(struct RoboAI *ai)
   /* Before giving the ball up to the bypass planner, see whether a
    * tighter local turn fits with the full carry footprint and clearance. */
   int result;
-  if(depth_left>0. && fabs(end_yaw)>6. &&
-     match_end_bend(ai,end_yaw,end_room,&result))return result;
+  if(depth_left>0. && fabs(aim)>6. &&
+     match_end_bend(ai,aim,depth_left,&result))return result;
   ai->st.state=prev;
  }
  if(ai->st.state==MATCH_CARRY_IN)ai->st.state=215;
@@ -3580,7 +3850,7 @@ static int match_face_release(struct RoboAI *ai)
   const double bearing=atan2(side,fmax(1.,fore))/WHEEL_RAD;
   const double aim=chase_angle(c->hx,c->hy,tx,ty+2.*inward);
   const double trim=beside_wing?penalty_clip(.55*bearing,-13.,13.):penalty_clip(.22*bearing,-5.,5.);
-  const double power=penalty_clip(83.-.45*fabs(aim),52.,83.);
+  const double power=penalty_clip(78.-.43*fabs(aim),49.,78.);
   if(c->last_speed_report!=c->now && c->now-c->last_speed_report>=.45)
    fprintf(stderr,"Match 19: goal turn %+.1f deg, gap %.1f cm, side %+.1f cm, goal crossing %.1f cm.\n",aim,gap,side,hit_y);
   return match_forward_arc(ai,aim+trim,power);
@@ -3626,7 +3896,7 @@ static int match_face_release(struct RoboAI *ai)
  const double steer=copysign(fmin(30.,1.28*remaining),yaw);
  /* On a large heading change keep the same wheel differential while
   * reducing forward travel, so the bar turns around the nearby ball. */
- const double forward=44.-12.*penalty_clip((fabs(yaw)-12.)/20.,0.,1.);
+ const double forward=43.-11.*penalty_clip((fabs(yaw)-12.)/20.,0.,1.);
  return chase_pulse(ai,forward+steer,forward-steer,lease);
 }
 
@@ -3774,14 +4044,15 @@ static int match_press_from_guard(struct RoboAI *ai,double bx,double by,double m
   * lane. If it rolls out, use the same frame to close the last gap. */
  const double room=exposed?ball_range-contact+2.:length-along-contact-5.;
  if(room>1. && fabs(bearing)<48.){
-  const double base=penalty_clip(42.+2.1*room,42.,92.);
+  const double base=fmin(penalty_clip(42.+3.*room,42.,100.),
+                         exposed?match_pickup_limit(c,ball_range):100.);
   const double steer=penalty_clip(1.45*bearing-.45*c->heading_step,-.75*base,.75*base);
   const double left=base+fmin(0.,steer),right=base-fmax(0.,steer);
   const int ms=(int)penalty_clip(1000.*room/(CHASE_MAX_SPEED_CM_S*base*.01),65.,220.);
   /* At fork range a long pulse can overshoot the ball. Try a shorter,
    * slower take before holding a lane that still has room to advance. */
   for(int pace=0;pace<2;pace++){
-   const double scale=pace?fmin(1.,28./base):1.;
+   const double scale=pace?fmin(1.,(exposed?22.:28.)/base):1.;
    for(int lease=pace?100:ms;lease>=60;lease-=40){
     if(!match_dribble_arc(ai,left*scale,right*scale,lease))continue;
     if(chase_pulse_command(ai,left*scale,right*scale,lease,1)==-1)
@@ -3838,9 +4109,8 @@ static void match_defend(struct RoboAI *ai)
   c->route_index=++index;
   dx=c->route_x[index]-c->rx;dy=c->route_y[index]-c->ry;
  }
- /* The crossbar need not point at a blocking position. Use whichever
-  * direction of the axle requires less turning, including driving in reverse. */
- c->route_reverse=c->hx*dx+c->hy*dy<0.;
+ /* Prefer a forward intercept. Reverse only for a waypoint well behind us. */
+ c->route_reverse=c->hx*dx+c->hy*dy<-.6*hypot(dx,dy);
  const int sign=c->route_reverse?-1:1;
  const double err=chase_angle(sign*c->hx,sign*c->hy,dx,dy),distance=hypot(dx,dy);
  const int wait_ms=(int)fmin(CHASE_ROUTE_LEASE_MS,1000.*distance/CHASE_MAX_SPEED_CM_S);
@@ -3862,9 +4132,9 @@ static void match_defend(struct RoboAI *ai)
   match_face_from_guard(ai,err);return;
  }else{
   c->match_driving=1;
-  const double speed=fmin(100.,40.+3.*distance);
+  const double speed=fmin(100.,40.+6.*distance);
   const double turn=penalty_clip(1.1*err,-21.,21.);
-  const double left=penalty_clip(sign*speed+turn,-100.,100.)*DRIVE_LEFT_TRIM;
+  const double left=penalty_clip(sign*speed+turn,-100.,100.);
   const double right=penalty_clip(sign*speed-turn,-100.,100.);
   while(ms>0 && !match_dribble_arc(ai,left,right,ms))ms-=40;
   if(ms<=0){match_face_from_guard(ai,err);return;}
@@ -3884,9 +4154,18 @@ static int match_attack(struct RoboAI *ai)
   c->match_acquiring=0;c->match_pivoting=0;
  }
  if(ai->st.state==214){
+  /* A recent loss may already have put us back in collection. Replace
+   * the next chase pulse with the same inward bend while the ball is ahead. */
+  if(c->last_fork_at>0. && c->now>=c->last_fork_at && c->now-c->last_fork_at<=.65){
+   const double dx=c->bx-c->rx,dy=c->by-c->ry;
+   const double fore=dx*c->hx+dy*c->hy,side=c->hx*dy-c->hy*dx;
+   int result;
+   if(fore-c->marker_to_bar-BALL_RADIUS_CM>5. &&
+      match_turn_before_catch(ai,fore,side,&result))return result;
+  }
   const int take=match_collect_ball(ai);
   if(take!=1)return take;
-  ai->st.state=215;c->frames=0;c->entered=c->now;c->match_intake_at=0.;
+  ai->st.state=215;c->frames=0;c->entered=c->now;match_begin_intake(c);
   if(!match_pick_release(ai,1)){
    return -2;
   }
@@ -3904,34 +4183,32 @@ static int match_attack(struct RoboAI *ai)
 
 /* A blocked pass is a possession contest. Use observed hull clearance, not the
  * larger route-planning margin. A nearby opponent alone is not possession. */
-static int match_collision_play(struct RoboAI *ai,int observed,int at_fork,int theirs,
+static int match_collision_play(struct RoboAI *ai,int observed,int at_fork,int reachable,int theirs,
                                 int carrying,double fore,double side)
 {
  struct ChaseData *c=&ai->st.chase;
  if(at_fork)c->last_fork_at=c->now;
- if(c->collision_defending){
-  if(ai->st.state==210 && theirs){match_defend(ai);return 1;}
-  c->collision_defending=0;
- }
+ if(!theirs)c->collision_defending=0;
  const int active=ai->st.state==MATCH_COLLISION;
  if(!active && (!observed || !carrying ||
-     !(at_fork || (c->last_fork_at>0. && c->now-c->last_fork_at<=.45))))return 0;
+     !(reachable || at_fork || (c->last_fork_at>0. && c->now-c->last_fork_at<=.45))))return 0;
  const double axle=match_axle_offset(c);
  const double gap=match_opponent_gap(c,c->rx+axle*c->hx,c->ry+axle*c->hy,c->hx,c->hy,
       c->ox,c->oy,fmax(c->marker_to_bar-axle,CHASE_WALL_TIP_CM),
       fmax(CHASE_WALL_BODY_HALF_CM,CHASE_WALL_TIP_HALF_CM));
  const double ahead=(c->ox-c->rx)*c->hx+(c->oy-c->ry)*c->hy;
- const int close=observed && ahead>=0. && gap<=(active?6.:1.);
+ const int close=observed && ahead>=(active?-3.:0.) && gap<=(active?8.:4.);
  if(!active && !close)return 0;
  if(close)c->collision_seen_at=c->now;
  if(!active){
+  if(ai->st.state==214 && (at_fork || reachable))match_begin_intake(c);
   const double opponent_side=c->hx*(c->oy-c->ry)-c->hy*(c->ox-c->rx);
   const double goal_yaw=chase_angle(c->hx,c->hy,(c->goal_dir>0?FIELD_LENGTH_CM:0.)-c->rx,
                                     .5*FIELD_WIDTH_CM-c->ry);
   c->collision_turn=fabs(opponent_side)>2.?(opponent_side>0.?-1:1):(goal_yaw>=0.?1:-1);
   c->collision_progress_at=c->now;c->collision_x=c->rx;c->collision_y=c->ry;
   c->collision_heading=atan2(c->hy,c->hx);
-  c->collision_released=0;c->collision_reverse_until=c->collision_theirs_since=0.;
+  c->collision_released=0;c->collision_reverse_until=0.;
   c->kick_started=c->match_contact=c->match_acquiring=c->match_recollecting=0;
   c->match_driving=c->match_defending=c->route_count=0;
   ai->st.state=MATCH_COLLISION;c->entered=c->now;c->frames=0;
@@ -3940,17 +4217,13 @@ static int match_collision_play(struct RoboAI *ai,int observed,int at_fork,int t
  if(c->match_ball_seen_at!=c->now){
   c->collision_theirs_since=0.;match_brake(ai);return 1;
  }
- const double ball_gap=fore-c->marker_to_bar-BALL_RADIUS_CM;
- const int reachable=fore>0. && ball_gap>=-7. && ball_gap<=13. &&
-                     fabs(side)<=MATCH_FORK_HALF_WINDOW_CM+2.;
- if(theirs && !at_fork){
-  if(!c->collision_theirs_since)c->collision_theirs_since=c->now;
-  if(c->now-c->collision_theirs_since>=.20){
-   fprintf(stderr,"Match 21: opponent possession confirmed; covering own goal.\n");
-   c->collision_defending=c->match_defending=1;c->match_challenging=0;
-   match_defend(ai);return 1;
-  }
- }else c->collision_theirs_since=0.;
+ const int playable=at_fork || (close && reachable);
+ if(playable)c->collision_theirs_since=0.;
+ if(theirs && !playable){
+  fprintf(stderr,"Match 21: opponent possession confirmed; intercepting goal line.\n");
+  c->collision_defending=c->match_defending=1;c->match_challenging=0;
+  match_defend(ai);return 1;
+ }
  if(!close && !theirs && (observed || c->now-c->collision_seen_at>.35) &&
     (at_fork || c->now-c->collision_seen_at>.50)){
   ai->st.state=214;c->entered=c->now;c->frames=0;c->match_acquiring=0;
@@ -3959,6 +4232,7 @@ static int match_collision_play(struct RoboAI *ai,int observed,int at_fork,int t
  }
  /* One short release per encounter. A timed reverse must never be renewed
   * by each new image, and the next image can veto it if the space closes. */
+ if(playable)c->collision_reverse_until=0.;
  if(c->now<c->collision_reverse_until){
   const int remaining=(int)ceil(1000.*(c->collision_reverse_until-c->now));
   if(match_dribble_arc(ai,c->match_drive_mean+.5*c->match_drive_diff,
@@ -3977,6 +4251,23 @@ static int match_collision_play(struct RoboAI *ai,int observed,int at_fork,int t
   c->collision_progress_at=c->now;c->collision_x=c->rx;c->collision_y=c->ry;
   c->collision_heading=heading;
  }
+ /* At an observed contest, drive through the playable ball with a rolling
+  * turn. The two estimated hulls already touch, so only the board constrains
+  * these short pressure arcs. Renew on every image, including a stalled pose. */
+ if(close && playable){
+  if(stalled)c->collision_turn=-c->collision_turn;
+  const double turn=fabs(side)>.75*MATCH_FORK_HALF_WINDOW_CM?
+        penalty_clip(3.*side,-40.,40.):34.*c->collision_turn;
+  const double turns[]={turn,.5*turn,-turn};
+  const int leases[]={230,145};
+  for(int lease:leases)for(double bend:turns){
+   const double l=62.+.5*bend,r=62.-.5*bend;
+   if(!match_dribble_arc(ai,l,r,lease,MATCH_CONTACT_ARC))continue;
+   result=chase_pulse_command(ai,l,r,lease,1);
+   if(result==-1)chase_recover(ai,"contest drive not acknowledged");
+   return 1;
+  }
+ }
  if(stalled && at_fork){
   const double l=c->collision_turn>0?62.:8.,r=70.-l;
   if(match_dribble_arc(ai,l,r,165))result=chase_pulse_command(ai,l,r,165,1);
@@ -3988,18 +4279,10 @@ static int match_collision_play(struct RoboAI *ai,int observed,int at_fork,int t
   if(result==-2 && fabs(side)<MATCH_FORK_HALF_WINDOW_CM && match_dribble_arc(ai,72.,72.,165))
    result=chase_pulse_command(ai,72.,72.,165,1);
  }
- if(result==-2 && !c->collision_released && fore>0.){
-  /* Against a head-on block, keep turning toward the open shoulder while
-   * making room. Straight reverse is the fallback if the fork cannot swing. */
-  const double bend=at_fork?12.*c->collision_turn:0.;
-  if(match_dribble_arc(ai,-36.+bend,-36.-bend,110))
-   result=chase_pulse_command(ai,-36.+bend,-36.-bend,110,1);
-  else if(bend!=0. && match_dribble_arc(ai,-36.,-36.,110))
-   result=chase_pulse_command(ai,-36.,-36.,110,1);
-  if(!result){
-   c->collision_released=1;c->collision_reverse_until=c->pulse_until;
-   fprintf(stderr,"Match 21: opening space once, 110 ms; retaking ball.\n");
-  }
+ if(result==-2 && at_fork){
+  /* Keep a playable shoulder at real contact instead of releasing the ball
+   * just because the wider planning buffer is occupied. */
+  match_forward_carry(ai,64.,42.*c->collision_turn,&result);
  }
  if(result==-2){
   /* Swing back to a loose ball, or peel out on the chosen side when held.
@@ -4022,9 +4305,254 @@ static int match_collision_play(struct RoboAI *ai,int observed,int at_fork,int t
    }
   }
  }
+ /* A single short release is the last option for a loose ball if all
+  * forward and turning paths were blocked. */
+ if(result==-2 && !playable && !c->collision_released && fore>0. &&
+    match_dribble_arc(ai,-36.,-36.,110)){
+  result=chase_pulse_command(ai,-36.,-36.,110,1);
+  if(!result){
+   c->collision_released=1;c->collision_reverse_until=c->pulse_until;
+   fprintf(stderr,"Match 21: opening space once, 110 ms; retaking ball.\n");
+  }
+ }
  if(result==-1)chase_recover(ai,"collision recovery drive not acknowledged");
  else if(result==-2)match_brake(ai);
  return 1;
+}
+
+/* Aim the contacted part of the fork along a board and back into play.
+ * Coordinates here are the measured ball centre, not the robot marker. */
+static int match_edge_sweep(struct RoboAI *ai,int observed,int controlled,int reachable,
+                            double fore,double side)
+{
+ struct ChaseData *c=&ai->st.chase;
+ const int active=ai->st.state==MATCH_EDGE_SWEEP;
+ const double end=fmin(c->bx,FIELD_LENGTH_CM-c->bx);
+ const double touch=fmin(c->by,FIELD_WIDTH_CM-c->by);
+ const double band=active?17.:12.;
+ const double mid=.5*FIELD_WIDTH_CM;
+ const int their_end=c->goal_dir*(c->bx-.5*FIELD_LENGTH_CM)>0.;
+ const int mouth=their_end && fabs(c->by-mid)<.5*CHASE_GOAL_WIDTH_CM-BALL_RADIUS_CM;
+ const double gap=fore-c->marker_to_bar-BALL_RADIUS_CM;
+ const int in_range=fore>0. && gap>=-8. && gap<=(active?10.:6.) &&
+                    fabs(side)<=CHASE_WALL_TIP_HALF_CM+BALL_RADIUS_CM+(active?2.:0.);
+ if(c->match_ball_seen_at!=c->now || (touch>band && (end>band || mouth)) ||
+    !in_range || (controlled && !reachable)){
+  if(active){
+   ai->st.state=214;c->frames=c->match_acquiring=c->route_count=0;
+   fprintf(stderr,"Match 22: ball released; resuming play.\n");
+  }
+  return 0;
+ }
+ if(!active){
+  if(ai->st.state==214 || ai->st.state==201)match_begin_intake(c);
+  ai->st.state=MATCH_EDGE_SWEEP;c->entered=c->now;c->frames=0;
+  c->kick_started=c->match_acquiring=c->route_count=c->match_driving=0;
+  c->collision_reverse_until=0.;
+  c->planned_bx=c->bx;c->planned_by=c->by;c->plan_started=c->now;
+  fprintf(stderr,"Match 22: %s sweep, ball %.1f cm from side, %.1f cm from end.\n",
+          end<=band && touch<=band?"corner":"board",touch,end);
+ }
+ if(reachable)c->collision_theirs_since=0.;
+ if(hypot(c->bx-c->planned_bx,c->by-c->planned_by)>2.){
+  c->planned_bx=c->bx;c->planned_by=c->by;c->plan_started=c->now;
+ }
+ /* Along the touchline, gain ground. At the attacking end, sweep across
+  * toward the mouth. At our end, carry away from the goal line. Blend the
+  * directions in corners so the nearer solid board is never the target. */
+ const double side_in=c->by<mid?1.:-1.;
+ const double end_in=c->bx<.5*FIELD_LENGTH_CM?1.:-1.;
+ const double out_x=end<=band?end_in*(their_end?.55:1.):c->goal_dir;
+ const double out_y=(touch<=band || (end<=band && their_end))?side_in:
+                      penalty_clip((c->by-mid)/24.,-.6,.6);
+ const double axle=match_axle_offset(c);
+ const double arm=fmax(1.,c->marker_to_bar-axle);
+ const double wing=penalty_clip(side,-CHASE_WALL_TIP_HALF_CM,CHASE_WALL_TIP_HALF_CM);
+ const double hull_gap=match_opponent_gap(c,c->rx+axle*c->hx,c->ry+axle*c->hy,c->hx,c->hy,
+       c->ox,c->oy,fmax(arm,CHASE_WALL_TIP_CM),fmax(CHASE_WALL_TIP_HALF_CM,CHASE_WALL_BODY_HALF_CM));
+ const MatchArcMode mode=observed && hull_gap<=6.?MATCH_CONTACT_ARC:MATCH_TIGHT_PASS;
+ const int pinned=c->now-c->plan_started>.50;
+ const double wheels[][2]={{52.,32.},{32.,52.},{56.,10.},{10.,56.},
+                            {50.,0.},{0.,50.},{36.,-20.},{-20.,36.},{42.,42.},
+                            {26.,-26.},{-26.,26.},{18.,-34.},{-34.,18.},
+                            {10.,-40.},{-40.,10.},
+                            {5.,-24.},{-24.,5.},{0.,-38.},{-38.,0.},
+                            {-10.,-40.},{-40.,-10.}};
+ const int leases[]={180,125};
+ int ms=0,backing=0;
+ double best=-INFINITY,left=0.,right=0.;
+ for(int lease:leases)for(const auto &w:wheels){
+  /* If the nose is flush, let one wheel peel back harder while the
+   * fork brushes sideways. Prefer every feasible one-wheel/forward sweep. */
+  const int peel=w[0]<0. && w[1]<0.;
+  if(peel && (gap>4. || (ms && !backing)))continue;
+  if(!match_dribble_arc(ai,w[0],w[1],lease,mode))continue;
+  /* Velocity of the fork point nearest the ball: axle translation plus
+   * rotation at that wing. Compare outlet and ball approach in body axes. */
+  const double angular=(w[0]-w[1])/18.;
+  const double along=.5*(w[0]+w[1])-angular*wing,across=angular*arm;
+  const double vx=along*c->hx-across*c->hy,vy=along*c->hy+across*c->hx;
+  double score=vx*out_x+vy*out_y+fmin(0.,w[0]+w[1]);
+  if(end<=band)score-=2.*fmax(0.,-end_in*vx);
+  if(touch<=band)score-=2.*fmax(0.,-side_in*vy);
+  score+=penalty_clip(gap/7.,0.,1.)*along+
+         penalty_clip((side-wing)/BALL_RADIUS_CM,-1.,1.)*across;
+  if(pinned)score+=.32*fabs(w[0]-w[1]);
+  if(c->match_drive_at>0. && c->now-c->match_drive_at<.25)
+   score-=.05*fabs(w[0]-w[1]-c->match_drive_diff);
+  if((backing && !peel) || score>best){best=score;left=w[0];right=w[1];ms=lease;backing=peel;}
+ }
+ int result=0;
+ if(isfinite(best)){
+  c->collision_reverse_until=0.;
+  result=chase_pulse_command(ai,left,right,ms,1);
+ }else if(!c->frames && match_dribble_arc(ai,-32.,-32.,110,mode)){
+  /* A fork facing flush against a board can need a few centimetres
+   * before either wing can swing. Release once per encounter. */
+  result=chase_pulse_command(ai,-32.,-32.,110,1);
+  c->frames=1;c->collision_reverse_until=c->pulse_until;
+ }else if(c->now>=c->collision_reverse_until || c->match_drive_mean>=0. ||
+          !match_dribble_arc(ai,-32.,-32.,(int)ceil((c->pulse_until-c->now)*1000.),mode)){
+  match_brake(ai);
+ }
+ if(result==-1)chase_recover(ai,"board sweep not acknowledged");
+ return 1;
+}
+
+/* For an exposed ball just beyond a wing, aim the bar at it over the
+ * remaining gap. Using marker-to-ball bearing here would understeer. */
+static double match_steal_trim(double gap,double side)
+{
+ const double miss=copysign(fmax(0.,fabs(side)-2.),side);
+ const double bearing=atan2(miss,fmax(6.,gap+BALL_RADIUS_CM))/WHEEL_RAD;
+ return penalty_clip(1.5*bearing,-76.,76.);
+}
+
+static double match_kickoff_sweep_duty(const struct ChaseData *c,double fore,double side,
+                                       double gap,double yaw,int early,int strong=0)
+{
+ /* Aim the velocity of the point on the fork touching the ball.
+  * Axle translation plus rotation gives (mean - omega*side, omega*arm). */
+ const double arm=fmax(8.,fore-match_axle_offset(c));
+ /* Allow a small angular lead while making a large same-side goal turn. */
+ const double lead=strong?penalty_clip(.20*yaw,-6.*WHEEL_RAD,6.*WHEEL_RAD):0.;
+ const double slope=tan(penalty_clip(yaw+lead,-78.*WHEEL_RAD,78.*WHEEL_RAD));
+ double diff=penalty_clip(1800.*slope/fmax(4.,arm+side*slope+9.*fabs(slope)),-92.,92.);
+ if(early && gap>0.){
+  /* While closing, limit how far the fork sweeps sideways before
+   * contact. Open up the turn as the remaining run shrinks. */
+  const double lever=fmax(8.,arm-.5*gap),half=MATCH_FORK_HALF_WINDOW_CM-1.;
+  const double lo=atan2(side-half,lever),hi=atan2(side+half,lever);
+  diff=penalty_clip(diff,1800.*lo/(gap+9.*fabs(lo)),1800.*hi/(gap+9.*fabs(hi)));
+  diff=penalty_clip(diff,-92.,92.);
+ }
+ return diff;
+}
+
+/* All phase changes replace the motor lease in the current camera frame.
+ * The placed start fixes the opponent's corner before either robot moves. */
+static int match_kickoff_play(struct RoboAI *ai,int controlled,int reachable,int can_steal,
+                              double fore,double side)
+{
+ struct ChaseData *c=&ai->st.chase;
+ int phase=ai->st.state;
+ if(phase<MATCH_RUSH_UNKNOWN || phase>MATCH_SAME_FINISH)return 0;
+ const double gap=fore-c->marker_to_bar-BALL_RADIUS_CM;
+ const double age=c->now-c->entered;
+ const int near_fork=fore>0. && gap>=-7. && gap<=6. &&
+                     fabs(side)<=MATCH_FORK_HALF_WINDOW_CM;
+ const double dt=c->now-c->speed_sample_time;
+ const double closing=c->speed_sample_time>0. && dt>.01 && dt<=.35?
+      c->hx*((c->rx-c->speed_x)/dt-c->ball_vx)+c->hy*((c->ry-c->speed_y)/dt-c->ball_vy):0.;
+ const double sweep_gap=penalty_clip(15.+.18*closing,15.,24.);
+ if((phase==MATCH_CHASE_PUSH || phase==MATCH_SAME_FINISH || phase==MATCH_KICKOFF_SWIPE) &&
+    !controlled && !can_steal && match_open_goal_run(c)){
+  ai->st.state=215;c->entered=c->now;c->frames=c->match_acquiring=0;
+  return 0;
+ }
+ const int kickoff_lost=c->match_ball_seen_at!=c->now || (controlled && !reachable && !can_steal) ||
+      penalty_edge_distance(c->bx,c->by)<=12. || fore<=0. ||
+      age>=(phase==MATCH_SAME_FINISH?.32:phase==MATCH_KICKOFF_SWIPE?.20:
+           phase==MATCH_DIAGONAL_SWEEP_IN?1.6:phase==MATCH_CHASE_PUSH?1.5:3.5);
+ double left=100.,right=100.;
+ int ms=210;
+ double push_turn=0.;
+ if(!kickoff_lost){
+  if(phase==MATCH_RUSH_SAME && near_fork){
+   phase=MATCH_PUSH_AHEAD;c->entered=c->now;
+   /* Count the extra push from the estimated contact plane. */
+   c->opening_x=c->rx+fmax(0.,gap)*c->hx;c->opening_y=c->ry+fmax(0.,gap)*c->hy;
+   c->opening_hx=c->hx;c->opening_hy=c->hy;
+   fprintf(stderr,"Match kickoff: same side, pushing up to 30 cm.\n");
+  }else if(phase==MATCH_RUSH_DIAGONAL && gap<=sweep_gap && gap>=-7. &&
+           fabs(side)<=MATCH_FORK_HALF_WINDOW_CM+2.){
+   phase=MATCH_DIAGONAL_SWEEP_IN;c->entered=c->now;
+   fprintf(stderr,"Match kickoff: diagonal sweep-in, bar gap %.1f cm, trigger %.1f cm.\n",gap,sweep_gap);
+  }else if(phase==MATCH_RUSH_UNKNOWN && near_fork){
+   phase=214;
+  }
+  if(phase==MATCH_PUSH_AHEAD){
+   const double pushed=(c->rx-c->opening_x)*c->opening_hx+(c->ry-c->opening_y)*c->opening_hy;
+   if(pushed>=30. || fabs(side)>MATCH_FORK_HALF_WINDOW_CM+3. || gap< -7. ||
+      c->now-c->entered>=1.8){
+    phase=MATCH_CHASE_PUSH;c->entered=c->now;
+    fprintf(stderr,"Match kickoff: chasing pushed ball (advance %.1f cm).\n",pushed);
+   }else{
+    ms=(int)fmin(210.,fmin(1000.*(1.8-(c->now-c->entered)),
+                            1000.*(30.-pushed)/CHASE_MAX_SPEED_CM_S));
+    if(ms<10)ms=10;
+    if(near_fork)push_turn=.65*penalty_clip((pushed-22.)/8.,0.,1.);
+   }
+  }
+  if((phase==MATCH_CHASE_PUSH || phase==MATCH_DIAGONAL_SWEEP_IN) && near_fork){
+   phase=phase==MATCH_CHASE_PUSH?MATCH_SAME_FINISH:MATCH_KICKOFF_SWIPE;c->entered=c->now;
+  }
+  const int approaching_goal=phase==MATCH_CHASE_PUSH && gap>=0. && gap<=34. &&
+          fabs(side)<=MATCH_FORK_HALF_WINDOW_CM+2. && (!can_steal || reachable);
+  const int same_turn=phase==MATCH_SAME_FINISH || approaching_goal || push_turn>0.;
+  if(phase==MATCH_KICKOFF_SWIPE || phase==MATCH_DIAGONAL_SWEEP_IN || same_turn){
+   const int early=phase==MATCH_DIAGONAL_SWEEP_IN || approaching_goal;
+   const double gx=c->goal_dir>0?FIELD_LENGTH_CM:0.;
+   const double yaw=chase_angle(c->hx,c->hy,gx-c->bx,.5*FIELD_WIDTH_CM-c->by)*WHEEL_RAD;
+   if(gap>(approaching_goal?34.:early?31.:8.) || gap< -8. || fabs(side)>MATCH_FORK_HALF_WINDOW_CM+2. ||
+      (!same_turn && fabs(yaw)>75.*WHEEL_RAD))phase=214;
+   else{
+    const double diff=match_kickoff_sweep_duty(c,fore,side,gap,yaw,early,same_turn)*
+                      (push_turn>0.?push_turn:1.);
+    left+=fmin(0.,diff);right-=fmax(0.,diff);
+    if(!push_turn)ms=early?180:(int)penalty_clip(1000.*((same_turn?.32:.20)-(c->now-c->entered)),1.,150.);
+   }
+  }else if(phase!=214){
+   const double bearing=chase_angle(c->hx,c->hy,c->bx-c->rx,c->by-c->ry);
+   if(fabs(bearing)>60.)phase=214;
+   else{
+    const double diff=can_steal?match_steal_trim(gap,side):match_ball_trim(c,bearing);
+    left+=fmin(0.,diff);right-=fmax(0.,diff);
+   }
+  }
+  if(phase!=214){
+   const int first_swipe=(phase==MATCH_KICKOFF_SWIPE || phase==MATCH_SAME_FINISH) && ai->st.state!=phase;
+   ai->st.state=phase;
+   /* A defender in the fork sweep does not veto a ball-directed strike.
+    * The swept body and fork still use the normal board check. */
+   const MatchArcMode mode=(phase==MATCH_DIAGONAL_SWEEP_IN || phase==MATCH_KICKOFF_SWIPE ||
+                            same_turn || can_steal)?
+                           MATCH_CONTACT_ARC:MATCH_TIGHT_PASS;
+   for(int lease=ms;lease>0;lease-=40){
+    if(!match_dribble_arc(ai,left,right,lease,mode))continue;
+    if(chase_pulse_command(ai,left,right,lease,1)==-1)
+     chase_recover(ai,"kickoff drive not acknowledged");
+    else if(first_swipe)
+     fprintf(stderr,"Match kickoff: goalward swipe B=%+d C=%+d, gap %+.1f cm.\n",
+             robot_wheel_power(left),robot_wheel_power(right),gap);
+    return 1;
+   }
+  }
+ }
+ /* Finish this kickoff once. Immediately let normal possession, contest,
+  * edge play or defense choose the next command from the same image. */
+ ai->st.state=214;c->entered=c->now;c->match_acquiring=c->route_count=0;
+ return 0;
 }
 
 static int match_handle_play(struct RoboAI *ai)
@@ -4070,21 +4598,51 @@ static int match_handle_play(struct RoboAI *ai)
  const int pursuing=(ai->st.state==MATCH_CARRY_IN || ai->st.state==215 || ai->st.state==MATCH_AIM_AFTER_PASS || bypass || striking) && match_needs_catch(c);
  const double rb=hypot(c->rx-c->bx,c->ry-c->by);
  const double ob=hypot(c->ox-c->bx,c->oy-c->by);
- const double own_depth=c->goal_dir>0?c->bx:FIELD_LENGTH_CM-c->bx;
- const int danger=c->goal_dir*c->ball_vx< -8. && own_depth<FIELD_LENGTH_CM*.48;
  /* Evaluate possession even while the last kick is still running. An
   * intercept can turn an attacking follow-through into a defensive run. */
  const double dx=c->bx-c->rx,dy=c->by-c->ry;
  const double fore=dx*c->hx+dy*c->hy,side=c->hx*dy-c->hy*dx;
  const int at_fork=c->match_ball_seen_at==c->now && fore>0. &&
        fabs(fore-c->marker_to_bar-BALL_RADIUS_CM)<=7. && fabs(side)<=MATCH_FORK_HALF_WINDOW_CM;
- const int controlled=observed_opponent && !at_fork &&
-     ((ob<opponent_radius(c)+BALL_RADIUS_CM+(c->match_defending?5.:2.) &&
-       ob+(c->match_defending?2.:6.)<rb) || (danger && ob<rb && ob<42.));
- if(controlled)c->match_contested_at=c->now;
+ const double gap=fore-c->marker_to_bar-BALL_RADIUS_CM;
+ const int reachable=c->match_ball_seen_at==c->now && fore>0. && gap>=-7. && gap<=13. &&
+                     fabs(side)<=MATCH_FORK_HALF_WINDOW_CM+2.;
+ const int evidence=observed_opponent && c->match_ball_seen_at==c->now && !at_fork &&
+     ob<opponent_radius(c)+BALL_RADIUS_CM+(c->match_defending?5.:2.) &&
+     ob+(c->match_defending?2.:6.)<rb;
+ const double carrier_along=((c->ox-c->bx)*dx+(c->oy-c->by)*dy)/fmax(1.,rb);
+ const double carrier_side=fabs((c->ox-c->bx)*dy-(c->oy-c->by)*dx)/fmax(1.,rb);
+ const double radius=opponent_radius(c);
+ const int can_steal=observed_opponent && c->match_ball_seen_at==c->now && !at_fork &&
+       fore>0. && gap>=-5. && hypot(fmax(0.,gap),side)<=24. &&
+       fabs(side)<=MATCH_FORK_HALF_WINDOW_CM+12. && ob<=radius+BALL_RADIUS_CM+6. &&
+       ob>=.45*radius && (carrier_along>=2. || carrier_side>=.85*radius);
+ if(evidence){
+  if(!c->collision_theirs_since || c->now-c->match_contested_at>.25)
+   c->collision_theirs_since=c->now;
+  c->match_contested_at=c->now;
+ }else c->collision_theirs_since=0.;
+ const int controlled=evidence && (ai->st.state==210 || c->now-c->collision_theirs_since>=.30);
+ if(match_kickoff_play(ai,controlled,reachable,can_steal,fore,side))return 1;
+ if(match_edge_sweep(ai,observed_opponent,controlled,reachable,fore,side))return 1;
+ if(can_steal && (ai->st.state!=MATCH_COLLISION || !reachable)){
+  const double yaw=chase_angle(c->hx,c->hy,dx,dy);
+  const double diff=match_steal_trim(gap,side);
+  const double left=100.+fmin(0.,diff),right=100.-fmax(0.,diff);
+  for(int lease=170;lease>=90;lease-=40){
+   if(!match_dribble_arc(ai,left,right,lease,MATCH_CONTACT_ARC))continue;
+   if(ai->st.state!=MATCH_LOOSE_CHALLENGE)
+    fprintf(stderr,"Match: challenging near ball, fork gap %+.1f cm, bearing %+.1f deg.\n",gap,yaw);
+   ai->st.state=MATCH_LOOSE_CHALLENGE;c->kick_started=c->match_acquiring=c->route_count=0;
+   c->match_defending=c->collision_defending=0;
+   if(chase_pulse_command(ai,left,right,lease,1)==-1)chase_recover(ai,"close challenge not acknowledged");
+   return 1;
+  }
+ }
+ if(ai->st.state==MATCH_LOOSE_CHALLENGE){ai->st.state=214;c->entered=c->now;}
  const int carrying=bypass || striking || ai->st.state==215 || ai->st.state==MATCH_AIM_AFTER_PASS ||
-                    ai->st.state==MATCH_CARRY_IN || (ai->st.state==214 && at_fork);
- if(match_collision_play(ai,observed_opponent,at_fork,controlled,carrying,fore,side))return 1;
+                    ai->st.state==MATCH_CARRY_IN || (ai->st.state==214 && (at_fork || reachable));
+ if(match_collision_play(ai,observed_opponent,at_fork,reachable,controlled,carrying,fore,side))return 1;
  /* Give the block priority immediately, including when a close carrier
   * intercepts a shot. Brief measurement jitter may keep an established
   * block, but never override a fork take or a ball we can reach first. */
@@ -4103,15 +4661,16 @@ static int match_handle_play(struct RoboAI *ai)
   if(ai->st.state!=201)return 1;
  }
  if(striking || ai->st.state==207){
-  if(striking && c->match_ball_seen_at==c->now && match_goal_range(c)>MATCH_GOAL_STANDOFF_CM &&
+  const int open_run=striking && !c->match_clearance && match_open_goal_run(c);
+  if(striking && !open_run && c->match_ball_seen_at==c->now && match_goal_range(c)>MATCH_GOAL_STANDOFF_CM &&
      match_carry_screened(c,c->match_line_by+c->match_outlet_distance*c->kick_y,0.)){
    ai->st.state=215;c->entered=c->now;c->kick_started=c->match_contact=0;
    return 0;
   }
   const double ball_side=c->hx*(c->by-c->ry)-c->hy*(c->bx-c->rx);
-  const int screened=striking && c->opponent &&
+  const int screened=striking && !open_run && c->opponent &&
       !match_ball_lane(c,c->kick_x,c->kick_y,fmin(c->match_outlet_distance,38.));
-  if(striking && pursuing && (fabs(ball_side)>MATCH_FORK_HALF_WINDOW_CM || screened) &&
+  if(striking && !open_run && pursuing && (fabs(ball_side)>MATCH_FORK_HALF_WINDOW_CM || screened) &&
      match_goal_range(c)>MATCH_GOAL_STANDOFF_CM){
    /* The ball left the fork during the run. Replace the old line command
     * in this frame, retaining the selected point for the next release. */
@@ -4119,7 +4678,7 @@ static int match_handle_play(struct RoboAI *ai)
    return 0;
   }
   if(striking && c->opponent &&
-     ((c->pulse_active && c->pulse_until>c->now && !match_defender_trailing(c) &&
+     ((c->pulse_active && c->pulse_until>c->now && !open_run && !match_defender_trailing(c) &&
        !chase_forward_clear(ai,(int)ceil((c->pulse_until-c->now)*1000.),0)) ||
       screened)){
    fprintf(stderr,"Match 6: defender closed the lane; repositioning.\n");
@@ -4357,19 +4916,17 @@ static void match_start_placed(struct RoboAI *ai)
  c->heading_confirmed=1;c->heading_step=0.;
  if(!c->goal_dir)c->goal_dir=inward_x<=0.?-1:1;
  ai->st.side=c->goal_dir<0;
- const int ms=220;
- const double t=.001*ms,travel=CHASE_MAX_SPEED_CM_S*t+CHASE_STOP_MARGIN_CM;
- const double ex=c->rx+travel*c->hx,ey=c->ry+travel*c->hy;
- const double separation=CHASE_BODY_RADIUS_CM+opponent_radius(c)+CHASE_CLEARANCE_CM;
- /* The normal chase takes over on the next camera frame. A ball
-  * already within one command's reach gets fork handling immediately. */
- if(hypot(c->bx-c->rx,c->by-c->ry)>c->marker_to_bar+BALL_RADIUS_CM+travel &&
-    (!c->opponent || chase_segment_distance(c->rx,c->ry,ex-t*c->match_opp_vx,ey-t*c->match_opp_vy,
-          c->ox,c->oy)>=separation)){
-  if(chase_pulse(ai,100.,100.,ms)!=0){chase_recover(ai,"kickoff command not acknowledged");return;}
-  fprintf(stderr,"Match: placed kickoff B=-100 C=-100; attacking %s.\n",c->goal_dir<0?"left":"right");
-  ai->st.state=214;
- }else ai->st.state=201;
+ const double ox=c->ox-.5*FIELD_LENGTH_CM,oy=c->oy-.5*FIELD_WIDTH_CM;
+ const int corner=c->opponent && fabs(ox)>.12*FIELD_LENGTH_CM && fabs(oy)>.12*FIELD_WIDTH_CM &&
+                  fabs(inward_x)>.12*FIELD_LENGTH_CM && fabs(inward_y)>.12*FIELD_WIDTH_CM;
+ const int diagonal=ox*inward_x>0. && oy*inward_y>0.;
+ const int adjacent=(ox*inward_x>0.)!=(oy*inward_y>0.);
+ ai->st.state=corner && diagonal?MATCH_RUSH_DIAGONAL:
+              corner && adjacent?MATCH_RUSH_SAME:MATCH_RUSH_UNKNOWN;
+ c->entered=c->now;
+ fprintf(stderr,"Match kickoff: %s start, attacking %s.\n",
+    ai->st.state==MATCH_RUSH_UNKNOWN?"unclassified":(diagonal?"diagonal":"same-side"),
+    c->goal_dir<0?"left":"right");
 }
 
 void run_chase(struct RoboAI *ai)
@@ -4430,7 +4987,7 @@ void run_chase(struct RoboAI *ai)
   }
  }
  if(c->match_mode && !ai->st.ballID && ai->st.selfID){
-  c->last_fork_at=0.;c->collision_defending=0;
+  c->last_fork_at=0.;c->match_intake_at=0.;c->collision_defending=0;c->collision_theirs_since=0.;
   c->match_recollecting=0;c->kick_started=0;c->match_acquiring=0;c->route_count=0;
   if(ai->st.state!=MATCH_PLACED_KICKOFF && ai->st.state!=290)ai->st.state=201;
   match_brake(ai);return;
@@ -4453,7 +5010,6 @@ void run_chase(struct RoboAI *ai)
  }
  if(c->match_mode && ai->st.state==MATCH_PLACED_KICKOFF){
   match_start_placed(ai);
-  if(ai->st.state!=201)return;
  }
  if(c->match_mode && match_handle_play(ai))return;
  if(!c->heading_confirmed && ai->st.state!=207){
