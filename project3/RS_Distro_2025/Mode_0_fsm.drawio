@@ -1,0 +1,401 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net" agent="Byte Squeezer" version="24.7.17" type="device">
+  <diagram id="match-1" name="Opening and kickoff">
+    <mxGraphModel dx="1200" dy="1650" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="1400" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" vertex="1" value="BYTE SQUEEZER  |  MODE 0&#10;Opening and kickoff" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#142d4e;strokeColor=#142d4e;fontColor=#ffffff;fontFamily=Helvetica;fontSize=26;spacing=12;">
+          <mxGeometry as="geometry" x="30" y="25" width="1440" height="92" />
+        </mxCell>
+        <mxCell id="legend" parent="1" vertex="1" value="Blue boxes use the Match numbers printed in the terminal. Follow the column for the observed starting positions." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="30" y="123" width="1440" height="62" />
+        </mxCell>
+        <mxCell id="s0" parent="1" vertex="1" value="0 | Initialize&#10;resume_match_reset()&#10;Select quick resume or a placed kickoff." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="205" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s16" parent="1" vertex="1" value="16 | Placed kickoff&#10;match_start_placed()&#10;Set attacking end; classify the two starts." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="420" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s23" parent="1" vertex="1" value="23 | Unclassified rush&#10;match_kickoff_play()&#10;Approach the visible ball." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="60" y="635" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s24" parent="1" vertex="1" value="24 | Diagonal rush&#10;match_kickoff_play()&#10;Close on the ball at kickoff speed." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="635" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s25" parent="1" vertex="1" value="25 | Same-side rush&#10;match_kickoff_play()&#10;Drive to first contact." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="1080" y="635" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s28" parent="1" vertex="1" value="28 | Diagonal sweep-in&#10;match_kickoff_play()&#10;Steer goalward as the fork closes." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="850" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s26" parent="1" vertex="1" value="26 | Push ahead&#10;match_kickoff_play()&#10;Advance up to 30 cm after contact." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="1080" y="850" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s29" parent="1" vertex="1" value="29 | Kickoff swipe&#10;match_kickoff_play()&#10;Use wheel differential to sweep goalward." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="1065" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s27" parent="1" vertex="1" value="27 | Chase pushed ball&#10;match_kickoff_play()&#10;Follow the ball; start turning toward goal." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="1080" y="1065" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s30" parent="1" vertex="1" value="30 | Same-side finish&#10;match_kickoff_play()&#10;Swipe goalward at the fork." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="1080" y="1247.75" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s0_s16" parent="1" edge="1" source="s0" target="s16" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s0s16" parent="1" vertex="1" value="Fresh start" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="673.0" y="345.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s16_s24" parent="1" edge="1" source="s16" target="s24" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s16s24" parent="1" vertex="1" value="Opposite corners" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="673.0" y="560.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s16_s23" parent="1" edge="1" source="s16" target="s23" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="240" y="473" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="label_s16s23" parent="1" vertex="1" value="Unclassified" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="348" y="453" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s16_s25" parent="1" edge="1" source="s16" target="s25" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1260" y="473" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="label_s16s25" parent="1" vertex="1" value="Adjacent corners" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="973" y="453" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s24_s28" parent="1" edge="1" source="s24" target="s28" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s24s28" parent="1" vertex="1" value="Gap reaches&#10;15–24 cm trigger" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="673.0" y="775.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s28_s29" parent="1" edge="1" source="s28" target="s29" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s28s29" parent="1" vertex="1" value="Ball near fork" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="673.0" y="990.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s25_s26" parent="1" edge="1" source="s25" target="s26" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s25s26" parent="1" vertex="1" value="Ball near fork" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="1183.0" y="775.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s26_s27" parent="1" edge="1" source="s26" target="s27" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s26s27" parent="1" vertex="1" value="Push ends" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="1183.0" y="990.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s27_s30" parent="1" edge="1" source="s27" target="s30" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s27s30" parent="1" vertex="1" value="Ball near fork" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="1183.0" y="1189.375" width="154" height="40" />
+        </mxCell>
+        <mxCell id="note1" parent="1" vertex="1" value="Rolling start&#10;For up to 1.2 s, try to steer forward while tracking the ball. Switch to normal control once aligned, close, or unable to fit the arc." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;">
+          <mxGeometry as="geometry" x="40" y="820" width="455" height="138" />
+        </mxCell>
+        <mxCell id="note2" parent="1" vertex="1" value="Return to open play&#10;Kickoff ends at 14 when the phase expires or its geometry is lost. An open goal can hand 27, 29 or 30 directly to 15." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;">
+          <mxGeometry as="geometry" x="40" y="975" width="455" height="132" />
+        </mxCell>
+        <mxCell id="note3" parent="1" vertex="1" value="Quick reset&#10;Within 3 s, a saved attacking end resumes at 14 with a confirmed heading, otherwise at 13. See Tracking and recovery." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;">
+          <mxGeometry as="geometry" x="40" y="1125" width="455" height="128" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="match-2" name="Possession and finishing">
+    <mxGraphModel dx="1200" dy="1650" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="1400" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" vertex="1" value="BYTE SQUEEZER  |  MODE 0&#10;Possession and finishing" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#142d4e;strokeColor=#142d4e;fontColor=#ffffff;fontFamily=Helvetica;fontSize=26;spacing=12;">
+          <mxGeometry as="geometry" x="30" y="25" width="1440" height="92" />
+        </mxCell>
+        <mxCell id="legend" parent="1" vertex="1" value="Follow the ordinary attack down the middle. A fresh camera frame can replace that action with a sprint, challenge, block or edge sweep." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="30" y="123" width="1440" height="62" />
+        </mxCell>
+        <mxCell id="s1" parent="1" vertex="1" value="1 | Resume attack&#10;match_attack()&#10;Start a new collection attempt." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="205" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s14" parent="1" vertex="1" value="14 | Collect ball&#10;match_collect_ball()&#10;Align to the ball; drive it into the fork." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="420" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s15" parent="1" vertex="1" value="15 | Possession&#10;match_face_release()&#10;Choose a release line; turn with the ball." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="635" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s17 / 18" parent="1" vertex="1" value="17 / 18 | Carry around defender&#10;match_dribble()&#10;17 clockwise; 18 counterclockwise." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="60" y="635" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s19" parent="1" vertex="1" value="19 | Aim after bypass&#10;match_face_release()&#10;Turn toward an available goal line." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="60" y="850" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s20" parent="1" vertex="1" value="20 | Carry toward goal&#10;match_continue_to_goal()&#10;Bend inward with the ball near the fork." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="850" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s6" parent="1" vertex="1" value="6 | Drive through contact&#10;execute_safe_push()&#10;Execute the selected forward strike." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="1065" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s32" parent="1" vertex="1" value="32 | Goal sprint&#10;match_goal_sprint()&#10;Both wheels at full duty on a checked path." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="1080" y="635" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s1_s14" parent="1" edge="1" source="s1" target="s14" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s1s14" parent="1" vertex="1" value="Start collection" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="673.0" y="345.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s14_s15" parent="1" edge="1" source="s14" target="s15" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s14s15" parent="1" vertex="1" value="Ball within fork" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="673.0" y="560.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s15_s17 / 18" parent="1" edge="1" source="s15" target="s17 / 18" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s15s17 / 18" parent="1" vertex="1" value="Screened lane" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="418.0" y="668.0" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s17 / 18_s19" parent="1" edge="1" source="s17 / 18" target="s19" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s17 / 18s19" parent="1" vertex="1" value="Defender cleared" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="163.0" y="775.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s19_s20" parent="1" edge="1" source="s19" target="s20" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s19s20" parent="1" vertex="1" value="Inward bend" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="418.0" y="883.0" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s19_s6" parent="1" edge="1" source="s19" target="s6" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="240" y="1118" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="label_s19s6" parent="1" vertex="1" value="Shot aligned" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="373" y="1098" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s15_s20" parent="1" edge="1" source="s15" target="s20" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s15s20" parent="1" vertex="1" value="Inward carry fits" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="673.0" y="775.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s15_s32" parent="1" edge="1" source="s15" target="s32" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s15s32" parent="1" vertex="1" value="Open goal;&#10;clear footprint" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="928.0" y="668.0" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s15_s6" parent="1" edge="1" source="s15" target="s6" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=1;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1010" y="688" />
+              <mxPoint x="1010" y="1118" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="label_s15s6" parent="1" vertex="1" value="Release aligned" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="933" y="979" width="154" height="40" />
+        </mxCell>
+        <mxCell id="note1" parent="1" vertex="1" value="Finishing&#10;The sprint can also start during a sweep or contest. It returns to 14 when its checks fail. Completing state 6 also returns play to collection." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;">
+          <mxGeometry as="geometry" x="1020" y="805" width="455" height="158" />
+        </mxCell>
+        <mxCell id="note2" parent="1" vertex="1" value="Carry and bypass&#10;Aim for mean wheel duty 60 during ordinary controlled advances. Steer with wheel differential. Reconsider the bypass side as clearance changes." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;">
+          <mxGeometry as="geometry" x="40" y="1190" width="455" height="155" />
+        </mxCell>
+        <mxCell id="note3" parent="1" vertex="1" value="Ball escapes&#10;Reassess possession from fresh fork geometry. A reachable loose ball can trigger 31; sustained opponent control triggers 10." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;">
+          <mxGeometry as="geometry" x="1020" y="1030" width="455" height="158" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="match-3" name="Defense, contests and boards">
+    <mxGraphModel dx="1200" dy="1650" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="1400" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" vertex="1" value="BYTE SQUEEZER  |  MODE 0&#10;Defense, contests and boards" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#142d4e;strokeColor=#142d4e;fontColor=#ffffff;fontFamily=Helvetica;fontSize=26;spacing=12;">
+          <mxGeometry as="geometry" x="30" y="25" width="1440" height="92" />
+        </mxCell>
+        <mxCell id="legend" parent="1" vertex="1" value="The controller uses ball motion, opponent proximity and fork reach to select play. Each branch can replace the previous command." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="30" y="123" width="1440" height="62" />
+        </mxCell>
+        <mxCell id="s14" parent="1" vertex="1" value="14 | Collect / reassess&#10;match_collect_ball()&#10;Determine who can reach the visible ball." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="205" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s10" parent="1" vertex="1" value="10 | Defend the shot line&#10;match_defend()&#10;Reach the ball-to-own-goal line;&#10;close along it while facing the ball." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=17;spacing=6;">
+          <mxGeometry as="geometry" x="60" y="420" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s21" parent="1" vertex="1" value="21 | Close contest&#10;match_collision_play()&#10;Keep pressure or turn the fork onto the ball." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="420" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s22" parent="1" vertex="1" value="22 | Edge or corner sweep&#10;match_edge_sweep()&#10;Close with the nearer wing; sweep&#10;with both wheels advancing." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="1080" y="420" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s1" parent="1" vertex="1" value="1 | Resume attack&#10;match_attack()&#10;Return to collection when the ball is free." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="60" y="635" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s31" parent="1" vertex="1" value="31 | Challenge loose ball&#10;match_handle_play()&#10;Drive toward an exposed, reachable ball." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="850" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s14_s10" parent="1" edge="1" source="s14" target="s10" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="240" y="258" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="label_s14s10" parent="1" vertex="1" value="Opponent controls&#10;or pins at goal" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="348" y="238" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s14_s21" parent="1" edge="1" source="s14" target="s21" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s14s21" parent="1" vertex="1" value="Close hulls;&#10;ball contested" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="673.0" y="345.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s14_s22" parent="1" edge="1" source="s14" target="s22" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1260" y="258" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="label_s14s22" parent="1" vertex="1" value="Reachable&#10;board ball" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="973" y="238" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s10_s1" parent="1" edge="1" source="s10" target="s1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s10s1" parent="1" vertex="1" value="Ball available" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="163.0" y="560.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s14_s31" parent="1" edge="1" source="s14" target="s31" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="495" y="258" />
+              <mxPoint x="495" y="903" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="label_s14s31" parent="1" vertex="1" value="Exposed ball" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="418" y="705" width="154" height="40" />
+        </mxCell>
+        <mxCell id="note1" parent="1" vertex="1" value="Holding the block&#10;If the ball is pinned beside the jersey, select a clearance toward the attacking end. A stalled defensive maneuver may retreat and retry." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;">
+          <mxGeometry as="geometry" x="40" y="970" width="455" height="145" />
+        </mxCell>
+        <mxCell id="note2" parent="1" vertex="1" value="Contest exit&#10;On separation, return to collection. If the ball stays in the fork, keep goal priority. New evidence of opponent control can interrupt the contest." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;">
+          <mxGeometry as="geometry" x="530" y="970" width="455" height="145" />
+        </mxCell>
+        <mxCell id="note3" parent="1" vertex="1" value="Corner release · v112&#10;With the wing near a pinned ball, count powered sweep time. After about 0.8 s without over 2.5 cm of ball displacement, try a checked retreat of 560, 280 or 140 ms, then approach again." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;">
+          <mxGeometry as="geometry" x="1020" y="970" width="455" height="170" />
+        </mxCell>
+        <mxCell id="note4" parent="1" vertex="1" value="Edge exit&#10;If the swept ball moves away, follow it along the board. When edge geometry no longer applies, return to 14; an open finish can preempt the sweep." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;">
+          <mxGeometry as="geometry" x="1020" y="655" width="455" height="160" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="match-4" name="Tracking and recovery">
+    <mxGraphModel dx="1200" dy="1650" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="1400" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" vertex="1" value="BYTE SQUEEZER  |  MODE 0&#10;Tracking and recovery" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#142d4e;strokeColor=#142d4e;fontColor=#ffffff;fontFamily=Helvetica;fontSize=26;spacing=12;">
+          <mxGeometry as="geometry" x="30" y="25" width="1440" height="92" />
+        </mxCell>
+        <mxCell id="legend" parent="1" vertex="1" value="Tracking waits and timed maneuvers can run inside a numbered state. A visible ball remains in play even at the goal line." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="30" y="123" width="1440" height="62" />
+        </mxCell>
+        <mxCell id="s0" parent="1" vertex="1" value="0 | Manual reset&#10;resume_match_reset()&#10;Brake; attempt quick resume on re-enable." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="205" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s13" parent="1" vertex="1" value="13 | Establish heading&#10;chase_opening_drive()&#10;Use observed travel to sign the marker axis." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="420" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s11" parent="1" vertex="1" value="11 | Clear opening probe&#10;match_handle_play()&#10;Try a turn when the opponent blocks&#10;the unsigned opening drive." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="60" y="420" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s14" parent="1" vertex="1" value="14 | Collect&#10;match_collect_ball()&#10;Use the current ball position." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="1080" y="420" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s1" parent="1" vertex="1" value="1 | Resume attack&#10;match_attack()&#10;Hand off to collection." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="635" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s90" parent="1" vertex="1" value="90 | Recover command or timing&#10;chase_recover()&#10;Require a confirmed brake and usable tracking." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#edf4fc;strokeColor=#3477a5;fontColor=#142d4e;fontFamily=Helvetica;fontSize=18;spacing=12;">
+          <mxGeometry as="geometry" x="570" y="850" width="360" height="106" />
+        </mxCell>
+        <mxCell id="s0_s13" parent="1" edge="1" source="s0" target="s13" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s0s13" parent="1" vertex="1" value="Quick resume;&#10;heading unknown" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="673.0" y="345.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s0_s14" parent="1" edge="1" source="s0" target="s14" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1260" y="258" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="label_s0s14" parent="1" vertex="1" value="Quick resume;&#10;heading retained" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="973" y="238" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s13_s11" parent="1" edge="1" source="s13" target="s11" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s13s11" parent="1" vertex="1" value="Probe blocked" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="418.0" y="453.0" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s11_s13" parent="1" edge="1" source="s11" target="s13" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=1;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="240" y="585" />
+              <mxPoint x="750" y="585" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="label_s11s13" parent="1" vertex="1" value="Clear to probe" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="418" y="565" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s13_s1" parent="1" edge="1" source="s13" target="s1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s13s1" parent="1" vertex="1" value="Heading measured" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="673.0" y="560.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="s90_s1" parent="1" edge="1" source="s90" target="s1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#475569;fontSize=15;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0.5;entryY=1;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="label_s90s1" parent="1" vertex="1" value="Brake confirmed;&#10;heading available" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#ffffff;fontColor=#142d4e;fontFamily=Helvetica;fontSize=14;spacing=2;">
+          <mxGeometry as="geometry" x="673.0" y="775.5" width="154" height="40" />
+        </mxCell>
+        <mxCell id="note1" parent="1" vertex="1" value="Tracking gap&#10;An ordinary brief dropout may let an existing timed pulse finish (up to 0.25 s since last sighting). Goal sprint and touchline rebound handling can brake earlier." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;">
+          <mxGeometry as="geometry" x="40" y="865" width="455" height="175" />
+        </mxCell>
+        <mxCell id="note2" parent="1" vertex="1" value="Restart after loss&#10;Clear stale actions and brake. Reobserve the ball and robot, then collect with the saved heading or measure heading again. A missing ball does not register a goal." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;">
+          <mxGeometry as="geometry" x="1020" y="865" width="455" height="175" />
+        </mxCell>
+        <mxCell id="note3" parent="1" vertex="1" value="Recovery branches&#10;From 90, an unknown heading returns to 13. Possible prior strike contact can resume through state 7 before normal attack. A fresh start without a valid quick reset enters state 16." style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f1f5f9;strokeColor=#94a3b8;fontColor=#142d4e;fontFamily=Helvetica;fontSize=16;spacing=12;">
+          <mxGeometry as="geometry" x="530" y="1050" width="455" height="174" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

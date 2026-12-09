@@ -1,0 +1,121 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net">
+  <diagram id="chase-main" name="Chase the Ball — Main Flow">
+    <mxGraphModel dx="1200" dy="1800" grid="1" gridSize="10" page="1" pageScale="1" pageWidth="1785" pageHeight="2540">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" vertex="1" value="Byte Squeezer — Chase the Ball Main Flow" style="text;html=0;align=center;fontSize=26;fontStyle=1;">
+          <mxGeometry as="geometry" x="35" y="20" width="1715" height="60" />
+        </mxCell>
+        <mxCell id="200" parent="1" vertex="1" value="200 | Establish forward direction&#10;chase_opening_drive()&#10;Use observed travel to sign the marker axis." style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="435" y="115" width="660" height="145" />
+        </mxCell>
+        <mxCell id="201" parent="1" vertex="1" value="201 | Plan a goalward kick&#10;plan_chase_kick()&#10;Select a direct shot or a rear route." style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="435" y="350" width="660" height="145" />
+        </mxCell>
+        <mxCell id="e200_201" parent="1" edge="1" source="200" target="201" value="Signed heading available" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="202" parent="1" vertex="1" value="202 | Face the waypoint&#10;turn_to_waypoint()&#10;Select forward or reverse travel." style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="435" y="585" width="660" height="145" />
+        </mxCell>
+        <mxCell id="e201_202" parent="1" edge="1" source="201" target="202" value="Rear route selected" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="203" parent="1" vertex="1" value="203 | Drive the route&#10;drive_to_waypoint()&#10;Follow the current clear segment." style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="435" y="820" width="660" height="145" />
+        </mxCell>
+        <mxCell id="e202_203" parent="1" edge="1" source="202" target="203" value="Waypoint ready or heading aligned" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="204" parent="1" vertex="1" value="204 | Align with the shot&#10;align_to_ball()&#10;Use heading and lateral line error." style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="435" y="1055" width="660" height="145" />
+        </mxCell>
+        <mxCell id="e203_204" parent="1" edge="1" source="203" target="204" value="Final waypoint reached" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="205" parent="1" vertex="1" value="205 | Approach for the kick&#10;approach_for_kick()&#10;Center the moving approach." style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="435" y="1290" width="660" height="145" />
+        </mxCell>
+        <mxCell id="e204_205" parent="1" edge="1" source="204" target="205" value="Within alignment tolerance" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="206" parent="1" vertex="1" value="206 | Strike and follow through&#10;execute_safe_push()&#10;Bound travel along the chosen shot line." style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="435" y="1525" width="660" height="145" />
+        </mxCell>
+        <mxCell id="e205_206" parent="1" edge="1" source="205" target="206" value="Launch checks pass" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="207" parent="1" vertex="1" value="207 | Observe the ball&#10;observe_ball_motion()&#10;Wait for cooldown and fresh observations." style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="435" y="1760" width="660" height="145" />
+        </mxCell>
+        <mxCell id="e206_207" parent="1" edge="1" source="206" target="207" value="Stroke complete" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e201_204" parent="1" edge="1" source="201" target="204" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=1;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1137" y="422.5" />
+              <mxPoint x="1137" y="1127.5" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="label_201_204" parent="1" vertex="1" value="Direct shot line clear;&#10;skip rear waypoints" style="text;html=0;whiteSpace=wrap;align=left;verticalAlign=middle;fontSize=16;fontColor=#b85450;fillColor=#ffffff;">
+          <mxGeometry as="geometry" x="1145" y="737.0" width="215" height="76" />
+        </mxCell>
+        <mxCell id="e203_202" parent="1" edge="1" source="203" target="202" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="285" y="892.5" />
+              <mxPoint x="285" y="657.5" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="label_203_202" parent="1" vertex="1" value="Next waypoint or&#10;error &gt;20°" style="text;html=0;whiteSpace=wrap;align=left;verticalAlign=middle;fontSize=16;fontColor=#b85450;fillColor=#ffffff;">
+          <mxGeometry as="geometry" x="130" y="737.0" width="150" height="76" />
+        </mxCell>
+        <mxCell id="e205_204" parent="1" edge="1" source="205" target="204" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="285" y="1362.5" />
+              <mxPoint x="285" y="1127.5" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="label_205_204" parent="1" vertex="1" value="Approach needs&#10;realignment" style="text;html=0;whiteSpace=wrap;align=left;verticalAlign=middle;fontSize=16;fontColor=#b85450;fillColor=#ffffff;">
+          <mxGeometry as="geometry" x="130" y="1207.0" width="150" height="76" />
+        </mxCell>
+        <mxCell id="e207_201" parent="1" edge="1" source="207" target="201" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;endArrow=block;strokeColor=#d64545;fontSize=16;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="65" y="1832.5" />
+              <mxPoint x="65" y="422.5" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="label_repeat" parent="1" vertex="1" value="Cooldown complete;&#10;fresh observations" style="text;html=0;whiteSpace=wrap;align=left;verticalAlign=middle;fontSize=16;fontColor=#b85450;fillColor=#ffffff;">
+          <mxGeometry as="geometry" x="72" y="1525" width="175" height="76" />
+        </mxCell>
+        <mxCell id="replan" parent="1" vertex="1" value="201 | Replanning&#10;If no route fits, remain in 201 and retry. Before contact, a moved ball or blocked route returns play to 201. An invalid route record enters 290." style="text;html=0;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=16;">
+          <mxGeometry as="geometry" x="1350" y="350" width="430" height="170" />
+        </mxCell>
+        <mxCell id="launch" parent="1" vertex="1" value="205 | Launch guard&#10;Bar gap ≤17 cm, lateral error ≤2.5 cm and heading change ≤2.5°. The kick must also pass the aim and shot-line checks. A ready approach starts the strike in the same frame." style="text;html=0;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=16;">
+          <mxGeometry as="geometry" x="1350" y="1290" width="430" height="180" />
+        </mxCell>
+        <mxCell id="208" parent="1" vertex="1" value="208 | Confirmed goal&#10;chase_goal_hold()&#10;Brake and hold for manual reset." style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="30.0" y="2055" width="561.6666666666666" height="145" />
+        </mxCell>
+        <mxCell id="209" parent="1" vertex="1" value="209 | Likely goal beyond crop&#10;chase_goal_hold()&#10;Brake while checking for ball return." style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="605.0" y="2055" width="561.6666666666666" height="145" />
+        </mxCell>
+        <mxCell id="290" parent="1" vertex="1" value="290 | Recover tracking or drive&#10;chase_recover()&#10;Require an acknowledged brake and usable tracking." style="ellipse;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#4472c4;fontColor=#172b4d;fontSize=18;align=center;verticalAlign=middle;spacing=12;">
+          <mxGeometry as="geometry" x="1180.0" y="2055" width="561.6666666666666" height="145" />
+        </mxCell>
+        <mxCell id="guards" parent="1" vertex="1" value="Goal and recovery transitions&#10;A measured whole-ball crossing inside the opening enters 208. A likely goal outside the crop enters 209. Confirmed crossing from 209 enters 208; confirmed return to the field enters 201.&#10;Tracking loss, timing faults, insufficient opponent clearance or an unacknowledged motor command can enter 290. Resume at 207 after a possible kick, 201 with a signed heading, or 200 to reacquire heading." style="text;html=0;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=16;">
+          <mxGeometry as="geometry" x="80" y="2235" width="1625" height="180" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
