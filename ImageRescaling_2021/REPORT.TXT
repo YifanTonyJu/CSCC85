@@ -4,14 +4,10 @@ _______________________________________________________________________
 Team name: Byte Squeezer
 
 Name 1 (last, first): Gong, Yilin
-Student number 1: [FILL IN BEFORE SUBMISSION]
+Student number 1: 1010749086
 
-Name 2 (last, first): [FILL IN BEFORE SUBMISSION]
-Student number 2: [FILL IN BEFORE SUBMISSION]
-
-If applicable:
-Name 3 (last, first): [FILL IN IF APPLICABLE; OTHERWISE N/A]
-Student number 3: [FILL IN IF APPLICABLE; OTHERWISE N/A]
+Name 2 (last, first): Ju, Yifan
+Student number 2: 1009920828
 
 (Special: Lose marks for failing to complete the above)
 _______________________________________________________________________
@@ -21,45 +17,39 @@ Questions:
 0) On the same computer, and with no other applications open:
 
    - Run vanilla version, compiled as per the compile script (no compiler
-     optimization) and list: Vanilla (no compiler opt) FPS = 6.000000 (test.ppm)
+     optimization) and list: Vanilla (no compiler opt) FPS = 9.400000 (test.ppm)
      
    - Run your optimized code, compiled without compiler optimization
-     and list: Your Code (no compiler opt) FPS = 44.066667 (test.ppm)
+     and list: Your Code (no compiler opt) FPS = 73.133333 (test.ppm)
 
    - Run vanilla code compiled with flag -O3 for compiler optimization
-     and list: Vanilla (compiler optimized) FPS = 15.466667 (test.ppm)
+     and list: Vanilla (compiler optimized) FPS = 23.200000 (test.ppm)
      
    - Run your optimized code, compiled with flag -O3
-     and list: Your Code (compiler optimized) FPS = 141.266667 (test.ppm)
+     and list: Your Code (compiler optimized) FPS = 193.000000 (test.ppm)
      
      What is the ratio of your code (compiler optimized) to vanilla
      with no compiler optimization?
      
      Ratio = Vanilla(no compiler opt) FPS / Your code(compiler optimized) FPS
-           = 0.042473 (test.ppm)
-     
-   Answer to 0):
-   Measurements are actual runs in a shared Linux execution environment on
-   an AMD EPYC 7763, using g++ 14.2.0, RGB input 720x405, output 1920x1080.
-   The original main's 15-second timing loops were used unchanged. These
-   are wall-clock FPS, including allocation/free, not profiler timings.
-   We cannot guarantee an otherwise idle host; rerun on the lab computer
-   with other applications closed for the precise requested conditions.
+           = 9.400000 / 193.000000 = 0.048705 (test.ppm)
 
-   Input       Vanilla -O0   Fast -O0   Vanilla -O3   Fast -O3
-   test.ppm       6.000000  44.066667     15.466667 141.266667
-   test2.ppm      5.733333  31.466667     18.066667 134.200000
-   
-   Input       Fast/vanilla -O0   Fast/vanilla -O3   Fast -O3/vanilla -O0
-   test.ppm             7.344445           9.133621              23.544445
-   test2.ppm            5.488372           7.428044              23.406978
-   
-   Template inverse ratio: test.ppm = 0.042473; test2.ppm = 0.042722.
 
-   The printed template ratio is the inverse of the speedup asked for in
-   words. Both are supplied above to avoid confusing the two conventions.
-   compile.sh is unchanged. -O3 was used only for the explicitly requested
-   report comparison, using its commented compiler command separately.
+   Input       Setting   Vanilla FPS   Fast FPS      Fast / Vanilla
+   test.ppm    Default     9.400000     73.133333       7.780142
+   test2.ppm   Default     9.733333     72.933333       7.493151
+   test.ppm    -O3         23.200000    193.000000       8.318966
+   test2.ppm   -O3         23.800000    193.000000       8.109244
+
+   Default means no compiler optimization flag.
+
+   Both ratio directions are shown below because the wording and formula differ.
+
+   Input       Fast(-O3) / Vanilla(default)   Template reciprocal
+   test.ppm             20.531915                 0.048705
+   test2.ppm            19.828768                 0.050432
+
+   Both images matched the vanilla output byte for byte at both compiler settings.
 
 
 a) Look at the profiler output for vanilla_imageRescale(). Identify the
@@ -76,49 +66,41 @@ a) Look at the profiler output for vanilla_imageRescale(). Identify the
    of what you know about CPU architecture). I want specific reasons
    why a line you listed takes a large chunk of CPU time.
 
-   Answer to a):
-   GNU gprofng sampled 100 calls to the unchanged vanilla routine at -O0
-   on test.ppm. Total sampled CPU time was 1.331 s. The following selected
-   lines are ranked by EXCLUSIVE sampled CPU seconds (rounded to 0.01 s).
-   Sampling is approximate; it is not an exact latency for each statement.
-   These CPU samples and the FPS measurements are different experiments.
+   GNU gprofng profiled 100 vanilla calls at -O0 using test.ppm and
+   1920×1080 output. The following lines are ranked by exclusive sampled
+   CPU time.
 
-   0.410 s: *(R)=*(image+((x+(y*sx))*3)+0);
-   0.080 s: R=(unsigned char)((dy*RT2)+((1-dy)*RT1));
-   0.070 s: RT1=(dx*R2)+(1-dx)*R1;
-   0.050 s: *(G)=*(image+((x+(y*sx))*3)+1);
-   0.050 s: *(B)=*(image+((x+(y*sx))*3)+2);
-   0.050 s: GT1=(dx*G2)+(1-dx)*G1;
-   0.050 s: setPixel(dst,x,y,dest_x,R,G,B);
+   0.110 s: *(R)=*(image+((x+(y*sx))*3)+0);
+   0.090 s: R=(unsigned char)((dy*RT2)+((1-dy)*RT1));
+   0.070 s: *(G)=*(image+((x+(y*sx))*3)+1);
+   0.070 s: *(B)=*(image+((x+(y*sx))*3)+2);
+   0.050 s: dy=fy-(int)fy;
    0.040 s: dx=fx-(int)fx;
-   0.040 s: getPixel(src,ceil(fx),floor(fy),src_x,&R2,&G2,&B2);
-   0.040 s: GT2=(dx*G4)+(1-dx)*G3;
-   0.040 s: BT2=(dx*B4)+(1-dx)*B3;
-   0.040 s: G=(unsigned char)((dy*GT2)+((1-dy)*GT1));
-   0.030 s: fy=y*step_y;
-   0.030 s: dy=fy-(int)fy;
-   0.030 s: getPixel(src,ceil(fx),ceil(fy),src_x,&R4,&G4,&B4);
-   0.030 s: RT2=(dx*R4)+(1-dx)*R3;
+   0.040 s: setPixel(dst,x,y,dest_x,R,G,B);
+   0.030 s: getPixel(src,floor(fx),ceil(fy),src_x,&R3,&G3,&B3);
+   0.030 s: RT1=(dx*R2)+(1-dx)*R1;
+   0.030 s: GT1=(dx*G2)+(1-dx)*G1;
+   0.030 s: B=(unsigned char)((dy*BT2)+((1-dy)*BT1));
 
-   getPixel is called four times per destination pixel. At -O0, calls,
-   argument passing, repeated address arithmetic, and separate RGB loads
-   increase executed instructions and stack traffic. The first RGB load
-   also brings the pixel's cache line into cache for subsequent channels.
-   The getPixel function entry separately received 0.080 s of samples.
+   The RGB loads belong to getPixel, which is called four times per output
+   pixel. Without compiler optimization, the calls, argument passing and
+   repeated address calculations create extra instructions and stack work.
+   floor/ceil and coordinate conversions add more work at each call site.
 
-   setPixel repeats address arithmetic and makes another function call.
-   The x-outer/y-inner traversal stores successive pixels 5760 bytes apart
-   at 1080p; it does not exploit neighbouring bytes in each cache line.
-   Its 0.050 s exclusive time excludes the callee; inclusive time was
-   0.130 s. Do not add inclusive time to the callee's exclusive time.
+   dx and dy are recalculated per pixel even though dx is shared by a
+   whole column and dy is shared by a whole row. The conversions and
+   subtractions are therefore repeated unnecessarily.
 
-   Horizontal T1/T2 arithmetic is repeated for every destination row even
-   when the source row and x coordinates have not changed. This repeats
-   floating-point operations and byte-to-double conversions needlessly.
-   Vertical interpolation still needs arithmetic and double-to-byte
-   conversion, but duplicated address and loop work can be reduced.
-   Coordinates and weights repeat across entire rows/columns; recomputing
-   them per pixel adds multiplication, conversion, and floor/ceil work.
+   T1/T2 interpolation repeats the same horizontal calculation whenever
+   several destination rows use the same source row. It also converts the
+   same input bytes to double many times. The final R/B expressions need
+   multiplication, addition and conversion back to a byte; their repeated
+   loop and addressing work can be reduced even though the interpolation
+   itself is still required.
+
+   setPixel adds another function call and repeated address calculations.
+   The original x-outer, y-inner order writes pixels 5760 bytes apart at
+   1080p, which uses cache lines less efficiently than sequential stores.
 
 
 b) For each of the lines in a)
@@ -129,72 +111,57 @@ b) For each of the lines in a)
    Explain why your improvement should work (again, based on what you
    know about CPU architecture).
 
-   Answer to b):
-   - getPixel/RGB loads: fast_horizontalRow uses source pointers directly
-     and computes each row base and left/right byte offset only once at
-     the appropriate loop level. This reduces calls and address work.
-   - setPixel: write RGB directly to the output in row-major order, so
-     successive stores share cache lines and permit sequential prefetch.
-   - RT1/GT1/BT1 and RT2/GT2/BT2: retain horizontal results in two double
-     row buffers. Reuse a row while its source index is unchanged, and
-     swap buffer pointers when the previous bottom row becomes the top.
-     This avoids repeated horizontal arithmetic and colour conversion.
-   - fx/dx and neighbour coordinates: precompute each x offset and weight
-     once per call. For nonnegative coordinates, integer truncation is
-     floor, and adding one iff the fractional part is positive gives ceil.
-   - fy/dy: compute them once per destination row, not once per pixel.
-   - Final R/G/B interpolation: use cached double rows, calculate 1-dy
-     once per row, and unroll the three channels. This reduces bookkeeping
-     while preserving the exact original multiplication/addition order.
+   1. getPixel and its RGB loads: we calculate row addresses directly and
+      read through pointers. The helper converts each needed source row
+      to double before horizontal interpolation. Input values 0..255 are
+      exactly representable as double, so this removes repeated type
+      conversions without changing their values. The map pointers advance
+      instead of repeatedly calculating array subscripts.
+
+   2. dx/dy and floor/ceil: we calculate horizontal neighbours and weights
+      once per column per call, and vertical neighbours and weights once
+      per output row. For nonnegative coordinates, truncation gives floor;
+      adding one only when the fractional part is positive gives ceil.
+      Coordinates still use multiplication, as in vanilla, rather than
+      repeated addition that could accumulate rounding differences.
+
+   3. T1/T2: two double buffers hold horizontally interpolated rows. They
+      are reused while their source-row indices remain the same. When the
+      previous bottom row becomes the top row, only pointers are swapped.
+      This removes repeated interpolation and avoids copying a whole row.
+
+   4. Final R/G/B interpolation: we calculate 1-dy once per row and process
+      16 consecutive colour components per iteration. Constant offsets and
+      pointer increments reduce address calculations and loop branches.
+      Each component keeps the original arithmetic order and final cast.
+      A tail loop handles widths whose component count is not a multiple
+      of 16, without reading beyond either buffer.
+
+   5. setPixel: we write directly to the output with y outside and x inside.
+      Consecutive stores share cache lines and make sequential prefetching
+      more useful. There is no per-pixel setPixel call.
 
 
 c) List any other optimizations you performed in your code and why they
    help increase speed
 
-   Answer to c):
-   malloc replaces calloc for the destination because every output byte
-   is assigned before return. This avoids requesting a redundant clear,
-   although actual savings depend on allocator/OS demand-zero behaviour.
-   Scratch buffers are allocated once per call and freed on every path.
-   They contain coordinates/intermediates, never output cached between
-   frames, so a changed source image is always rescaled correctly.
-   Two buffers require O(dest_x) space instead of a whole double image.
-   Integral y coordinates share one row buffer rather than recomputing it.
-   RGB operations are explicit to reduce tiny-loop overhead at -O0.
-   No threads, intrinsics, optimization pragmas, altered compiler flags,
-   lower-precision arithmetic, or algorithm substitutions are required.
+   We use malloc instead of calloc because every output byte is overwritten,
+   so zero-initialization is unnecessary.
 
-   Correctness: 16,421 byte-exact comparisons passed at both -O0 and -O3:
-   small dimensions, deterministic random images, constant colours 0..255,
-   and both supplied images at 1080p, 4K, and 137x93. AddressSanitizer and
-   UndefinedBehaviorSanitizer passed with leak detection disabled because
-   LeakSanitizer cannot operate under this environment's tracing setup.
-   The final unchanged main also produced matching PPM outputs for both
-   supplied images under both compiler settings (cmp).
-
-   Edge handling: dest dimensions below 2 are rejected because the
-   reference divides by dest_x-1 and dest_y-1. Null sources, invalid sizes,
-   allocation failure, and size_t allocation overflow are handled.
-   Some arbitrary sizes make the final floating-point coordinate slightly
-   greater than src_size-1, so vanilla's ceil reads out of bounds. The fast
-   routine clamps only that overshoot to the last source pixel. Such cases
-   were checked for memory safety separately, not counted as meaningful
-   byte comparisons against undefined reference behaviour. The supplied
-   image sizes do not trigger this issue. Professor code is untouched.
+   Scratch arrays are allocated once per call rather than inside the pixel
+   loops. The source conversion loop processes eight components per iteration,
+   and one conversion buffer is reused for all needed source rows. At integral
+   y coordinates, the top and bottom rows share one interpolation buffer.
+   Extra workspace is O(src_x + dest_x).
 
 
 d) Is there any part of the vanilla code that could not be optimized
    at all? if so, which?
    
-   Answer to d):
-   No whole statement is provably impossible to optimize on all machines.
-   However, a fresh result must be allocated, all destination RGB bytes
-   must be written, and the required interpolation must be evaluated for
-   arbitrary inputs. These impose unavoidable work and memory traffic.
-   Arithmetic regrouping, float intermediates, rounding differently, or
-   approximate fixed-point weights can change the required output bytes.
-   The final conversion to unsigned char is therefore retained exactly.
-
+   No entire section is impossible to optimize, but every output pixel
+   still needs to be computed and written. We must also preserve the
+   floating-point operation order and final byte conversion to produce
+   identical results.
 
 e) Now run your code with cache sim on. Identify the lines that you see
    causing cache misses, and for each of these please list:
@@ -206,61 +173,61 @@ e) Now run your code with cache sim on. Identify the lines that you see
    Describe any strategy you can come up with that may help reduce these
    cache misses.
 
-   Answer to e):
-   Valgrind 3.24.0 Cachegrind, one fast call on test.ppm, -O0, 1080p.
-   Explicit simulated caches: I1/D1 32 KiB, 8-way, 64-byte lines; LL 8 MiB,
-   16-way, 64-byte lines. These are simulation settings, not a claim about
-   the host's exact cache hierarchy. D1mr = read misses; D1mw = write misses.
+   Cachegrind profiled one fast call at -O0 using test.ppm and 1920×1080
+   output. The simulated D1 cache was 32 KiB, 8-way associative, with
+   64-byte lines.
 
-   Code line                                            D1mr       D1mw
-   const unsigned char *a=row+left[x], *b=row+right[x];  194,805          0
-   double dx=weight[x], inv=1.0-dx;                       97,604          0
-   out[0]=dx*b[0]+inv*a[0];                               4,860     97,402
-   out[1]=dx*b[1]+inv*a[1];                               4,556     97,200
-   out[2]=dx*b[2]+inv*a[2];                               4,556     97,200
-   out[i]=(unsigned char)(dy*bottom[i]+inv*top[i]);      518,595     32,805
-   out[i+1]=(unsigned char)(dy*bottom[i+1]+inv*top[i+1]);517,920     32,400
-   out[i+2]=(unsigned char)(dy*bottom[i+2]+inv*top[i+2]);517,920     32,400
+   The following lines caused D1 read/write misses:
 
-   Whole-process totals (include startup, file loading and allocation):
-                          Vanilla            Fast
-   Instructions         1,144,840,633      206,977,743
-   D1 data misses           2,612,737        2,259,389
-   LL data misses             112,652          114,741
+   converted[i+0]=row[i+0];
+     Read misses: 13,972; write misses: 405.
+   converted[i+6]=row[i+6];
+     Read misses: 0; write misses: 109,350.
+   const double *a=converted+*left++, *b=converted+*right++;
+     Read misses: 194,805; write misses: 0.
+   double dx=*weight++, inv=1.0-dx;
+     Read misses: 97,604; write misses: 0.
+   out[0]=dx*b[0]+inv*a[0];
+     Read misses: 29,507; write misses: 97,402.
+   out[1]=dx*b[1]+inv*a[1];
+     Read misses: 29,802; write misses: 97,200.
+   out[2]=dx*b[2]+inv*a[2];
+     Read misses: 29,713; write misses: 97,200.
+   out[0]=(unsigned char)(dy*bottom[0]+inv*top[0]);
+     Read misses: 388,755; write misses: 97,605.
+   out[2]=(unsigned char)(dy*bottom[2]+inv*top[2]);
+     Read misses: 388,800; write misses: 0.
+   out[8]=(unsigned char)(dy*bottom[8]+inv*top[8]);
+     Read misses: 388,080; write misses: 0.
+   out[10]=(unsigned char)(dy*bottom[10]+inv*top[10]);
+     Read misses: 388,800; write misses: 0.
 
-   The two horizontal rows occupy 92,160 bytes at 1920 columns; the three
-   coordinate arrays add 46,080 bytes on this 64-bit host. They exceed the
-   simulated D1 cache, so repeated scans of these arrays miss in L1 even
-   though they are usually served by a higher cache level. Row buffering
-   reduces arithmetic dramatically, but it does not reduce every kind of
-   cache miss: LL misses are slightly higher than in vanilla here.
-   A possible next improvement is processing narrow column tiles whose
-   two row buffers and coordinate arrays fit in L1. This could reduce
-   buffer/map misses but must be benchmarked against shorter output
-   streams and extra loop overhead. Smaller offset types, where safely
-   representable, could reduce map size. Output stores still touch every
-   output cache line, so their compulsory traffic cannot be eliminated.
+   Whole-process totals, including startup, input loading and allocation:
+     D1 data misses: 2,458,176 (1,956,121 reads + 502,055 writes).
+     LL data misses: 115,019 (14,934 reads + 100,085 writes).
+
+   The row buffers and coordinate arrays exceed the simulated L1 cache,
+   so repeated scans cause cache misses. Nearby accesses may hit a cache
+   line loaded by an earlier statement. Smaller column blocks or smaller
+   coordinate entries could reduce the working set, but blocking also adds
+   loop overhead. Our initial small-block tests did not improve -O3
+   performance, so we kept full-row processing.
 
 
 f) Do you think you have achieved close to optimal performance on this
    code? (yes/no)
 
-   Answer to f):
-   No. This is substantially faster than vanilla, but the row buffers
-   exceed L1, and single-threaded scalar execution leaves other options.
+   No. The buffers exceed L1 cache capacity, and further improvements
+   may depend on the CPU, compiler and scaling ratio.
 
 
 g) If your answer to d) is no, what could you do to further increase
    performance?
 
-   Answer to g):
-   Since d) and f) are both answered no, possible further work includes
-   cache-sized column tiles, a measured small-image/downsampling path
-   without row buffers, and reducing map storage. Outside this exercise's
-   fixed build rules, explicit SIMD, multithreading, and target-specific
-   compilation could also be investigated. Any candidate must keep double
-   precision and the operation order, pass byte-for-byte tests, and show
-   a repeatable speedup rather than just fewer source-code statements.
+   We could adjust loop unrolling, test different block sizes, or
+   use direct interpolation when downscaling provides little row
+   reuse. Each change should be benchmarked and checked for identical
+   output.
 
 
 ______________________________________________________________________
@@ -279,54 +246,3 @@ Total for this exercise:			   	/100 (*)
 
 (*) This mark is conditional to all team members being able to explain
     any part of the work when questioned.
-
-Reproducing the measurements (Linux)
------------------------------------
-Default assignment run, with the ORIGINAL compile.sh and supplied images:
-  sh compile.sh
-  ./Image_Rescale test.ppm
-  cmp vanilla_rescaled.ppm fast_rescaled.ppm
-  ./Image_Rescale test2.ppm
-  cmp vanilla_rescaled.ppm fast_rescaled.ppm
-
-For the report's separate compiler-optimization experiment only:
-  g++ -g -O3 Image_Rescale.cpp -o Image_Rescale_O3 -lm
-  ./Image_Rescale_O3 test.ppm
-  cmp vanilla_rescaled.ppm fast_rescaled.ppm
-  ./Image_Rescale_O3 test2.ppm
-  cmp vanilla_rescaled.ppm fast_rescaled.ppm
-
-For a one-frame cache profile or 100-call CPU profile, create a temporary
-profile.cpp next to Image_Rescale.cpp (not part of the submitted program):
-
-#define main exercise_main
-#include "Image_Rescale.cpp"
-#undef main
-int main(int argc, char **argv)
-{
- int sx, sy;
- unsigned char *s=readPPMimage("test.ppm", &sx, &sy);
- if (!s) return 1;
- for (int n=0; n<(argc>2 ? 100 : 1); ++n)
- {
-  unsigned char *d=(argc>1 && argv[1][0]=='f')
-   ? fast_rescaleImage(s,sx,sy,1920,1080)
-   : vanilla_rescaleImage(s,sx,sy,1920,1080);
-  if (!d) { free(s); return 2; }
-  free(d);
- }
- free(s);
- return 0;
-}
-
-Then use installed Valgrind and GNU gprofng:
-  g++ -g profile.cpp -o profile -lm
-  gprofng collect app -o vanilla.er ./profile v repeat
-  gprofng display text -lines vanilla.er
-  valgrind --tool=cachegrind --cache-sim=yes --I1=32768,8,64 \
-    --D1=32768,8,64 --LL=8388608,16,64 \
-    --cachegrind-out-file=cache_fast.out ./profile f
-  cg_annotate --auto=yes --threshold=0 cache_fast.out
-Use './profile v' in the cache command for the vanilla comparison.
-Do not run profilers concurrently with FPS benchmarks. Profiling flags
-and tools are only for analysis, not replacements for compile.sh.

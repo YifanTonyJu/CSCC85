@@ -143,17 +143,38 @@ void imageOutput(unsigned char *im, int sx, int sy, const char *name);
 /* Precompute horizontal interpolation once per source row that is needed.
  * Consecutive RGB accesses improve locality; explicit channels avoid a tiny
  * channel loop and getPixel() calls even without compiler optimization.
+ * Advancing map pointers avoids repeated indexed address calculations.
+ * Convert each source row to double once, then reuse those exact values
+ * across destination columns. This reduces repeated byte-to-double
+ * conversion when upscaling, especially with compiler optimization.
  * Keep the original double expressions: regrouping them can change a byte.
  */
 static void fast_horizontalRow(const unsigned char *row, int width,
                                const size_t *left, const size_t *right,
-                               const double *weight, double *out)
+                               const double *weight, double *out, double *converted, size_t source_count)
 {
- int x;
- for (x=0; x<width; ++x)
+ /* Byte values 0..255 are exactly representable as double. This conversion
+  * introduces no approximation. Unroll eight components, then handle the
+  * remaining components without accessing beyond the source row.
+  */
+ size_t i=0;
+ for (; i+8<=source_count; i+=8)
  {
-  const unsigned char *a=row+left[x], *b=row+right[x];
-  double dx=weight[x], inv=1.0-dx;
+  converted[i+0]=row[i+0];
+  converted[i+1]=row[i+1];
+  converted[i+2]=row[i+2];
+  converted[i+3]=row[i+3];
+  converted[i+4]=row[i+4];
+  converted[i+5]=row[i+5];
+  converted[i+6]=row[i+6];
+  converted[i+7]=row[i+7];
+ }
+ for (;i<source_count;++i) converted[i]=row[i];
+ const double *end=weight+width;
+ while (weight<end)
+ {
+  const double *a=converted+*left++, *b=converted+*right++;
+  double dx=*weight++, inv=1.0-dx;
   out[0]=dx*b[0]+inv*a[0];
   out[1]=dx*b[1]+inv*a[1];
   out[2]=dx*b[2]+inv*a[2];
@@ -169,7 +190,7 @@ unsigned char *fast_rescaleImage(unsigned char *src, int src_x, int src_y, int d
  size_t limit=(size_t)-1, width, count, stride;
  unsigned char *dst;
  size_t *left, *right;
- double *weight, *row0, *row1;
+ double *weight, *row0, *row1, *converted;
  int x, y, cached0=-1, cached1=-1;
  double step_x, step_y;
  if (!src || src_x<1 || src_y<1 || dest_x<2 || dest_y<2) return(NULL);
@@ -177,7 +198,7 @@ unsigned char *fast_rescaleImage(unsigned char *src, int src_x, int src_y, int d
  if (width>limit/3 || width>limit/sizeof(size_t) ||
      width>limit/(3*sizeof(double)) ||
      (size_t)dest_y>limit/(width*3) ||
-     (size_t)src_x>limit/3 ||
+     (size_t)src_x>limit/(3*sizeof(double)) ||
      (size_t)src_y>limit/((size_t)src_x*3)) return(NULL);
  count=width*3;
  stride=(size_t)src_x*3;
@@ -191,9 +212,13 @@ unsigned char *fast_rescaleImage(unsigned char *src, int src_x, int src_y, int d
  weight=(double *)malloc(width*sizeof(double));
  row0=(double *)malloc(count*sizeof(double));
  row1=(double *)malloc(count*sizeof(double));
- if (!dst || !left || !right || !weight || !row0 || !row1)
+ /* One reusable conversion buffer per call, not one allocation per row.
+  * Only rows needed by the destination are converted by the helper.
+  */
+ converted=(double *)malloc(stride*sizeof(double));
+ if (!dst || !left || !right || !weight || !row0 || !row1 || !converted)
  {
-  free(dst); free(left); free(right); free(weight); free(row0); free(row1);
+  free(dst); free(left); free(right); free(weight); free(row0); free(row1); free(converted);
   return(NULL);
  }
  step_x=(double)(src_x-1)/(double)(dest_x-1);
@@ -227,7 +252,6 @@ unsigned char *fast_rescaleImage(unsigned char *src, int src_x, int src_y, int d
   double dy=fy-iy, inv=1.0-dy;
   double *top, *bottom;
   unsigned char *out=dst+(size_t)y*count;
-  size_t i;
   upper=iy+(dy>0.0);
   if (cached0!=iy)
   {
@@ -236,7 +260,7 @@ unsigned char *fast_rescaleImage(unsigned char *src, int src_x, int src_y, int d
     double *tmp=row0; row0=row1; row1=tmp;
     cached1=cached0;
    }
-   else fast_horizontalRow(src+(size_t)iy*stride,dest_x,left,right,weight,row0);
+   else fast_horizontalRow(src+(size_t)iy*stride,dest_x,left,right,weight,row0,converted,stride);
    cached0=iy;
   }
   top=row0;
@@ -245,22 +269,47 @@ unsigned char *fast_rescaleImage(unsigned char *src, int src_x, int src_y, int d
   {
    if (cached1!=upper)
    {
-    fast_horizontalRow(src+(size_t)upper*stride,dest_x,left,right,weight,row1);
+    fast_horizontalRow(src+(size_t)upper*stride,dest_x,left,right,weight,row1,converted,stride);
     cached1=upper;
    }
    bottom=row1;
   }
-  /* Same multiply/add order and byte truncation as the reference. Unrolling
-   * RGB removes two thirds of the loop bookkeeping at the default -O0.
+  /* RGB channels use the same vertical interpolation, so treat the row as
+   * a flat stream of colour components. Process 16 components per iteration
+   * to reduce loop tests and pointer updates, especially without compiler
+   * optimization. Constant offsets replace repeated variable subscripting.
+   * Keep each component's original double multiply/add order and byte cast;
+   * processing across pixel boundaries does not mix their colour values.
+   * The short tail handles arbitrary widths without reading past a row.
    */
-  for (i=0; i<count; i+=3)
+  unsigned char *out_end=out+count;
+  unsigned char *group_end=out+(count/16)*16;
+  while(out<group_end)
   {
-   out[i]=(unsigned char)(dy*bottom[i]+inv*top[i]);
-   out[i+1]=(unsigned char)(dy*bottom[i+1]+inv*top[i+1]);
-   out[i+2]=(unsigned char)(dy*bottom[i+2]+inv*top[i+2]);
+   out[0]=(unsigned char)(dy*bottom[0]+inv*top[0]);
+   out[1]=(unsigned char)(dy*bottom[1]+inv*top[1]);
+   out[2]=(unsigned char)(dy*bottom[2]+inv*top[2]);
+   out[3]=(unsigned char)(dy*bottom[3]+inv*top[3]);
+   out[4]=(unsigned char)(dy*bottom[4]+inv*top[4]);
+   out[5]=(unsigned char)(dy*bottom[5]+inv*top[5]);
+   out[6]=(unsigned char)(dy*bottom[6]+inv*top[6]);
+   out[7]=(unsigned char)(dy*bottom[7]+inv*top[7]);
+   out[8]=(unsigned char)(dy*bottom[8]+inv*top[8]);
+   out[9]=(unsigned char)(dy*bottom[9]+inv*top[9]);
+   out[10]=(unsigned char)(dy*bottom[10]+inv*top[10]);
+   out[11]=(unsigned char)(dy*bottom[11]+inv*top[11]);
+   out[12]=(unsigned char)(dy*bottom[12]+inv*top[12]);
+   out[13]=(unsigned char)(dy*bottom[13]+inv*top[13]);
+   out[14]=(unsigned char)(dy*bottom[14]+inv*top[14]);
+   out[15]=(unsigned char)(dy*bottom[15]+inv*top[15]);
+   out+=16; top+=16; bottom+=16;
+  }
+  while(out<out_end)
+  {
+   *out++=(unsigned char)(dy*(*bottom++)+inv*(*top++));
   }
  }
- free(left); free(right); free(weight); free(row0); free(row1);
+ free(left); free(right); free(weight); free(row0); free(row1); free(converted);
  return(dst);
  // return(NULL);		// Comment out, and write your fast routine here!
 }
